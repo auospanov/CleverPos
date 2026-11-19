@@ -17,3 +17,7 @@ services:
       OwnerAuth__TelegramBotUsername: ${OWNER_TELEGRAM_BOT_USERNAME:-}
       OwnerAuth__JwtSigningKey: ${OWNER_JWT_SIGNING_KEY:-CHANGE-ME-OWNER-JWT-KEY-32CHARS-MIN}
       OwnerAuth__CabinetPublicOrigin: ${OWNER_CABINET_ORIGIN:-https://api.dominium.kz}
+      PosProvisioning__Enabled: ${POS_PROVISIONING_ENABLED:-true}
+      PosProvisioning__AdminConnectionString: ${POS_PROVISIONING_ADMIN_DB:-}
+      PosProvisioning__XpoConnectionStringTemplate: ${POS_PROVISIONING_XPO_TEMPLATE:-}
+      PosProvisioning__SchemaScriptPath: Provisioning/databaseschema.sql

@@ -1,0 +1,142 @@
+@page "/articles/new"
+@page "/articles/{Oid:guid}"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IArticleAppService ArticleService
+@inject NavigationManager Nav
+
+<PageTitle>@(IsNew ? "New article" : "Edit article") — MarketPos</PageTitle>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+}
+else
+{
+    <p><a href="articles">← Articles</a></p>
+    <h1>@(IsNew ? "New article" : "Edit article")</h1>
+    <p class="text-muted">@Tenant.CompanyName</p>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_status))
+    {
+        <div class="alert alert-success">@_status</div>
+    }
+
+    <EditForm Model="_model" OnValidSubmit="Save" style="max-width: 520px;">
+        <div class="mb-2">
+            <label class="form-label">Code *</label>
+            <InputText class="form-control" @bind-Value="_model.Code" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Designation *</label>
+            <InputText class="form-control" @bind-Value="_model.Designation" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">BarCode</label>
+            <InputText class="form-control" @bind-Value="_model.BarCode" />
+            <div class="form-text">Leave empty for no barcode (MySQL unique allows multiple NULL).</div>
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Price1</label>
+            <InputNumber class="form-control" @bind-Value="_model.Price1" />
+        </div>
+        <div class="form-check mb-3">
+            <InputCheckbox class="form-check-input" @bind-Value="_model.Disabled" id="dis" />
+            <label class="form-check-label" for="dis">Disabled</label>
+        </div>
+        <button type="submit" class="btn btn-primary" disabled="@_busy">Save</button>
+    </EditForm>
+}
+
+@code {
+    [Parameter] public Guid? Oid { get; set; }
+
+    private bool IsNew => !Oid.HasValue || Oid.Value == Guid.Empty;
+    private ArticleEditDto _model = new();
+    private string? _error;
+    private string? _status;
+    private bool _busy;
+
+    protected override void OnParametersSet()
+    {
+        _error = null;
+        _status = null;
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        if (IsNew)
+        {
+            _model = new ArticleEditDto();
+            return;
+        }
+
+        try
+        {
+            ArticleEditDto? loaded = ArticleService.GetForEdit(Oid!.Value);
+            if (loaded == null)
+            {
+                _error = "Article not found.";
+                _model = new ArticleEditDto();
+                return;
+            }
+
+            _model = loaded;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void Save()
+    {
+        _error = null;
+        _status = null;
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (IsNew)
+            {
+                _model.Oid = null;
+            }
+
+            (bool ok, string message, Guid? oid) = ArticleService.Save(_model);
+            if (!ok || oid == null)
+            {
+                _error = message;
+                return;
+            }
+
+            _status = message;
+            if (IsNew)
+            {
+                Nav.NavigateTo($"articles/{oid.Value}");
+            }
+            else
+            {
+                _model = ArticleService.GetForEdit(oid.Value) ?? _model;
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

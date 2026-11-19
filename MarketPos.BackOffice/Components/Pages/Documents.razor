@@ -1,0 +1,81 @@
+@page "/documents"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IDocumentAppService DocumentService
+
+<PageTitle>Documents — MarketPos</PageTitle>
+
+<h1>Documents</h1>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+}
+else
+{
+    <p class="text-muted">@Tenant.CompanyName · read-only</p>
+    <div class="input-group mb-3" style="max-width: 420px;">
+        <input class="form-control" @bind="_query" @bind:event="oninput" placeholder="Number / entity / BIN" />
+        <button class="btn btn-primary" @onclick="Reload">Search</button>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    else
+    {
+        <table class="table table-sm table-striped">
+            <thead>
+                <tr>
+                    <th>Date</th><th>Number</th><th>Type</th><th>Status</th><th>Entity</th><th>Total</th><th>Paid</th><th></th>
+                </tr>
+            </thead>
+            <tbody>
+            @foreach (DocumentListItem d in _items)
+            {
+                <tr>
+                    <td>@d.Date.ToString("yyyy-MM-dd HH:mm")</td>
+                    <td>@d.DocumentNumber</td>
+                    <td>@d.DocumentType</td>
+                    <td>@d.Status</td>
+                    <td>@d.EntityName</td>
+                    <td>@d.TotalFinal.ToString("0.##")</td>
+                    <td>@(d.Payed ? "yes" : "")</td>
+                    <td><a href="@($"documents/{d.Oid}")">Open</a></td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        <div class="form-text">Showing @_items.Count row(s). Status: N normal, A cancelled, …</div>
+    }
+}
+
+@code {
+    private string _query = string.Empty;
+    private string? _error;
+    private List<DocumentListItem> _items = new();
+
+    protected override void OnInitialized() => Reload();
+
+    private void Reload()
+    {
+        _error = null;
+        _items = new();
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            _items = DocumentService.Search(_query).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+}

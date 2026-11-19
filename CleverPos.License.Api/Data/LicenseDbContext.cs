@@ -27,6 +27,9 @@ public class LicenseDbContext : DbContext
             entity.HasIndex(x => x.LicenseKey).IsUnique();
             entity.Property(x => x.LicenseKey).IsRequired();
             entity.Property(x => x.Bin).HasMaxLength(12);
+            entity.Property(x => x.PosConnectionString).HasMaxLength(1024);
+            entity.Property(x => x.PosDatabaseName).HasMaxLength(128);
+            entity.Property(x => x.PosProvider).HasMaxLength(32);
         });
 
         modelBuilder.Entity<LicenseActivation>(entity =>

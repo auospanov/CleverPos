@@ -59,6 +59,19 @@ else
     "${REMOTE}:${REMOTE_PATH}/CleverPos.License.Api/"
 fi
 
+echo "==> Upload POS MySQL schema (provisioning)"
+"${SSH[@]}" "${REMOTE}" "mkdir -p '${REMOTE_PATH}/LogicPOS.UI/Resources/Database/MySql'"
+if command -v rsync >/dev/null 2>&1; then
+  rsync -az \
+    -e "${RSYNC_SSH}" \
+    "${REPO_ROOT}/LogicPOS.UI/Resources/Database/MySql/databaseschema.sql" \
+    "${REMOTE}:${REMOTE_PATH}/LogicPOS.UI/Resources/Database/MySql/databaseschema.sql"
+else
+  "${SCP[@]}" \
+    "${REPO_ROOT}/LogicPOS.UI/Resources/Database/MySql/databaseschema.sql" \
+    "${REMOTE}:${REMOTE_PATH}/LogicPOS.UI/Resources/Database/MySql/databaseschema.sql"
+fi
+
 echo "==> Build image and start on server"
 "${SSH[@]}" "${REMOTE}" "set -e; cd '${REMOTE_PATH}'; cp -f CleverPos.License.Api/docker-compose.prod.yml docker-compose.yml; if [ ! -f .env ]; then if [ -f CleverPos.License.Api/.env.example ]; then cp CleverPos.License.Api/.env.example .env; else printf '%s\n' 'ADMIN_API_KEY=change-me-admin-key' 'ASPNETCORE_ENVIRONMENT=Production' 'API_PORT=5088' 'LICENSE_DB=Server=127.0.0.1;user id=root;password=Asd+12345678;database=cleverpos;charset=utf8mb4;default command timeout=1200;SslMode=none;AllowPublicKeyRetrieval=True' > .env; fi; echo 'Created .env'; fi; docker build -f CleverPos.License.Api/Dockerfile -t '${IMAGE_NAME}' .; docker compose -f docker-compose.yml up -d --force-recreate; docker ps --filter name=cleverpos-license-api"
 echo "==> Done: http://${HOST}:5088"

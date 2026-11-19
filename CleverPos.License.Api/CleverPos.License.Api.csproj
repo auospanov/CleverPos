@@ -27,4 +27,18 @@
     <ProjectReference Include="..\CleverPos.License.Core\CleverPos.License.Core.csproj" />
   </ItemGroup>
 
+  <!-- Copied before build from LogicPOS.UI (local) or by Dockerfile (server). -->
+  <ItemGroup>
+    <Content Include="Provisioning\databaseschema.sql" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Provisioning\databaseschema.sql')" />
+  </ItemGroup>
+
+  <Target Name="CopyPosSchemaForProvisioning" BeforeTargets="BeforeBuild">
+    <PropertyGroup>
+      <_PosSchemaSrc>$(MSBuildProjectDirectory)\..\LogicPOS.UI\Resources\Database\MySql\databaseschema.sql</_PosSchemaSrc>
+      <_PosSchemaDst>$(MSBuildProjectDirectory)\Provisioning\databaseschema.sql</_PosSchemaDst>
+    </PropertyGroup>
+    <MakeDir Directories="$(MSBuildProjectDirectory)\Provisioning" />
+    <Copy SourceFiles="$(_PosSchemaSrc)" DestinationFiles="$(_PosSchemaDst)" SkipUnchangedFiles="true" Condition="Exists('$(_PosSchemaSrc)')" />
+  </Target>
+
 </Project>

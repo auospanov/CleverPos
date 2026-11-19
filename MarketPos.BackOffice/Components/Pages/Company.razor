@@ -1,0 +1,114 @@
+@page "/company"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@inject ICompanyTenantContext Tenant
+@inject CompanyConnectionResolver Resolver
+@inject NavigationManager Nav
+
+<PageTitle>Company — MarketPos BackOffice</PageTitle>
+
+<h1>Company / POS database</h1>
+<p class="text-muted">
+    P0/P1: select the company database (one MySQL schema per company). Stores = warehouses inside that DB.
+</p>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert alert-danger">@_error</div>
+}
+@if (!string.IsNullOrEmpty(_status))
+{
+    <div class="alert alert-success">@_status</div>
+}
+
+<div class="card mb-3">
+    <div class="card-body">
+        <h5 class="card-title">Current</h5>
+        @if (Tenant.IsSelected)
+        {
+            <p><strong>@Tenant.CompanyName</strong></p>
+            <p class="mb-0"><code>@Tenant.LicenseId</code> · @Tenant.PosProvider</p>
+        }
+        else
+        {
+            <p class="mb-0 text-muted">No company selected.</p>
+        }
+    </div>
+</div>
+
+<div class="mb-3">
+    <button class="btn btn-primary" @onclick="UseDevTenant" disabled="@_busy">Use DevTenant from appsettings</button>
+    <button class="btn btn-outline-secondary ms-2" @onclick="Clear" disabled="@_busy">Clear</button>
+</div>
+
+<div class="card">
+    <div class="card-body">
+        <h5 class="card-title">Resolve from License.Api</h5>
+        <div class="input-group" style="max-width: 420px;">
+            <input class="form-control" @bind="_licenseIdText" placeholder="License Guid" />
+            <button class="btn btn-outline-primary" @onclick="ResolveFromApi" disabled="@_busy">Load</button>
+        </div>
+        <div class="form-text">Calls GET /api/backoffice/tenants/{licenseId}/connection with X-Admin-Api-Key.</div>
+    </div>
+</div>
+
+@code {
+    private string _licenseIdText = string.Empty;
+    private string? _error;
+    private string? _status;
+    private bool _busy;
+
+    private void UseDevTenant()
+    {
+        _error = null;
+        _status = null;
+        if (!Resolver.TryGetDevTenant(out CompanyTenantInfo info))
+        {
+            _error = "BackOffice:DevTenant:ConnectionString is empty in appsettings.";
+            return;
+        }
+
+        Tenant.Select(info.LicenseId, info.CompanyName, info.ConnectionString, info.PosProvider);
+        _status = $"Selected {info.CompanyName}";
+    }
+
+    private async Task ResolveFromApi()
+    {
+        _error = null;
+        _status = null;
+        if (!Guid.TryParse(_licenseIdText, out Guid licenseId))
+        {
+            _error = "Enter a valid License Guid.";
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            CompanyTenantInfo? info = await Resolver.ResolveFromLicenseApiAsync(licenseId, CancellationToken.None);
+            if (info == null)
+            {
+                _error = "License.Api did not return a POS connection (check AdminApiKey / PosConnectionString).";
+                return;
+            }
+
+            Tenant.Select(info.Value.LicenseId, info.Value.CompanyName, info.Value.ConnectionString, info.Value.PosProvider);
+            _status = $"Selected {info.Value.CompanyName} via License.Api";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Clear()
+    {
+        Tenant.Clear();
+        _status = "Cleared.";
+        _error = null;
+    }
+}

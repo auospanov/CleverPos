@@ -1,0 +1,85 @@
+@page "/documents/{Oid:guid}"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IDocumentAppService DocumentService
+
+<PageTitle>Document — MarketPos</PageTitle>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+}
+else if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert alert-danger">@_error</div>
+    <p><a href="documents">← Back</a></p>
+}
+else if (_doc == null)
+{
+    <div class="alert alert-warning">Document not found.</div>
+    <p><a href="documents">← Back</a></p>
+}
+else
+{
+    <p><a href="documents">← Documents</a></p>
+    <h1>@_doc.DocumentNumber</h1>
+    <p class="text-muted">@_doc.DocumentType · @_doc.Date.ToString("yyyy-MM-dd HH:mm") · status @_doc.Status</p>
+
+    <dl class="row" style="max-width: 720px;">
+        <dt class="col-sm-3">Entity</dt><dd class="col-sm-9">@_doc.EntityName</dd>
+        <dt class="col-sm-3">Fiscal #</dt><dd class="col-sm-9">@_doc.EntityFiscalNumber</dd>
+        <dt class="col-sm-3">Net</dt><dd class="col-sm-9">@_doc.TotalNet.ToString("0.##")</dd>
+        <dt class="col-sm-3">Tax</dt><dd class="col-sm-9">@_doc.TotalTax.ToString("0.##")</dd>
+        <dt class="col-sm-3">Total</dt><dd class="col-sm-9"><strong>@_doc.TotalFinal.ToString("0.##")</strong></dd>
+        <dt class="col-sm-3">Paid</dt><dd class="col-sm-9">@(_doc.Payed ? "yes" : "no")</dd>
+    </dl>
+
+    <h3>Lines</h3>
+    <table class="table table-sm table-striped">
+        <thead>
+            <tr><th>#</th><th>Code</th><th>Designation</th><th>Qty</th><th>Price</th><th>VAT%</th><th>Total</th></tr>
+        </thead>
+        <tbody>
+        @foreach (DocumentDetailLine line in _doc.Lines)
+        {
+            <tr>
+                <td>@line.Ord</td>
+                <td>@line.Code</td>
+                <td>@line.Designation</td>
+                <td>@line.Quantity.ToString("0.###")</td>
+                <td>@line.Price.ToString("0.##")</td>
+                <td>@line.Vat.ToString("0.##")</td>
+                <td>@line.TotalFinal.ToString("0.##")</td>
+            </tr>
+        }
+        </tbody>
+    </table>
+}
+
+@code {
+    [Parameter] public Guid Oid { get; set; }
+
+    private DocumentDetailDto? _doc;
+    private string? _error;
+
+    protected override void OnParametersSet()
+    {
+        _doc = null;
+        _error = null;
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            _doc = DocumentService.Get(Oid);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+}

@@ -1,0 +1,119 @@
+@page "/settings"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject ICompanySettingsAppService SettingsService
+
+<PageTitle>Company settings — MarketPos</PageTitle>
+
+<h1>Company settings</h1>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+}
+else
+{
+    <p class="text-muted">@Tenant.CompanyName · prefs <code>COMPANY_*</code></p>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_status))
+    {
+        <div class="alert alert-success">@_status</div>
+    }
+
+    <EditForm Model="_model" OnValidSubmit="Save" style="max-width: 560px;">
+        <div class="mb-2">
+            <label class="form-label">Name</label>
+            <InputText class="form-control" @bind-Value="_model.CompanyName" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Business name</label>
+            <InputText class="form-control" @bind-Value="_model.BusinessName" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Fiscal number (BIN)</label>
+            <InputText class="form-control" @bind-Value="_model.FiscalNumber" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Address</label>
+            <InputText class="form-control" @bind-Value="_model.Address" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">City</label>
+            <InputText class="form-control" @bind-Value="_model.City" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Postal code</label>
+            <InputText class="form-control" @bind-Value="_model.PostalCode" />
+        </div>
+        <div class="mb-2">
+            <label class="form-label">Phone</label>
+            <InputText class="form-control" @bind-Value="_model.Phone" />
+        </div>
+        <div class="mb-3">
+            <label class="form-label">Email</label>
+            <InputText class="form-control" @bind-Value="_model.Email" />
+        </div>
+        <button type="submit" class="btn btn-primary" disabled="@_busy">Save</button>
+        <button type="button" class="btn btn-outline-secondary ms-2" @onclick="Reload" disabled="@_busy">Reload</button>
+    </EditForm>
+}
+
+@code {
+    private CompanySettingsDto _model = new();
+    private string? _error;
+    private string? _status;
+    private bool _busy;
+
+    protected override void OnInitialized() => Reload();
+
+    private void Reload()
+    {
+        _error = null;
+        _status = null;
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            _model = SettingsService.Get();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void Save()
+    {
+        _error = null;
+        _status = null;
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            SettingsService.Save(_model);
+            _status = "Saved.";
+            _model = SettingsService.Get();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

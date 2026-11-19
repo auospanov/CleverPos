@@ -322,6 +322,22 @@ namespace CleverPos.License.Api.Migrations
                     b.Property<int>("MaxActivations")
                         .HasColumnType("int");
 
+                    b.Property<string>("PosConnectionString")
+                        .HasMaxLength(1024)
+                        .HasColumnType("varchar(1024)");
+
+                    b.Property<string>("PosDatabaseName")
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)");
+
+                    b.Property<string>("PosProvider")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)");
+
+                    b.Property<bool>("PosProvisioned")
+                        .HasColumnType("tinyint(1)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("LicenseKey")

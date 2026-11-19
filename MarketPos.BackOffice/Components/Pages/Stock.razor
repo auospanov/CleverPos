@@ -1,0 +1,112 @@
+@page "/stock"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IStockAppService StockService
+
+<PageTitle>Stock — MarketPos</PageTitle>
+
+<h1>Stock by warehouse</h1>
+<p class="text-muted">Per-store balances = <code>fin_articlewarehouse</code> (one company DB).</p>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+}
+else
+{
+    <p class="text-muted">@Tenant.CompanyName</p>
+    <div class="row g-2 mb-3" style="max-width: 720px;">
+        <div class="col-md-5">
+            <select class="form-select" @bind="_warehouseId">
+                <option value="">All warehouses</option>
+                @foreach (WarehouseListItem w in _warehouses)
+                {
+                    <option value="@w.Oid">@w.Code — @w.Designation@(w.IsDefault ? " (default)" : "")</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-5">
+            <input class="form-control" @bind="_query" placeholder="Article code / name" />
+        </div>
+        <div class="col-md-2">
+            <button class="btn btn-primary w-100" @onclick="Reload">Filter</button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    else
+    {
+        <table class="table table-sm table-striped">
+            <thead>
+                <tr>
+                    <th>Warehouse</th><th>Article</th><th>Name</th><th>Qty</th>
+                </tr>
+            </thead>
+            <tbody>
+            @foreach (StockListItem s in _items)
+            {
+                <tr>
+                    <td>@s.WarehouseCode</td>
+                    <td>@s.ArticleCode</td>
+                    <td>@s.ArticleName</td>
+                    <td>@s.Quantity.ToString("0.###")</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        <div class="form-text">Showing @_items.Count row(s).</div>
+    }
+}
+
+@code {
+    private string _query = string.Empty;
+    private string _warehouseId = string.Empty;
+    private string? _error;
+    private List<WarehouseListItem> _warehouses = new();
+    private List<StockListItem> _items = new();
+
+    protected override void OnInitialized()
+    {
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            _warehouses = StockService.ListWarehouses().ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            return;
+        }
+
+        Reload();
+    }
+
+    private void Reload()
+    {
+        _error = null;
+        _items = new();
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            Guid? wid = Guid.TryParse(_warehouseId, out Guid g) ? g : null;
+            _items = StockService.ListStock(wid, _query).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+}

@@ -1,0 +1,117 @@
+@page "/articles"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IArticleAppService ArticleService
+
+<PageTitle>Articles — MarketPos</PageTitle>
+
+<h1>Articles</h1>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+}
+else
+{
+    <p class="text-muted">@Tenant.CompanyName</p>
+    <div class="d-flex flex-wrap gap-2 mb-3 align-items-center">
+        <div class="input-group" style="max-width: 420px;">
+            <input class="form-control" @bind="_query" @bind:event="oninput" placeholder="Code / name / barcode" />
+            <button class="btn btn-primary" @onclick="Reload">Search</button>
+        </div>
+        <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="incDis" @bind="_includeDisabled" @bind:after="Reload" />
+            <label class="form-check-label" for="incDis">Show disabled</label>
+        </div>
+        <a class="btn btn-success" href="articles/new">New article</a>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_status))
+    {
+        <div class="alert alert-success">@_status</div>
+    }
+
+    <table class="table table-sm table-striped">
+        <thead>
+            <tr>
+                <th>Code</th><th>Designation</th><th>BarCode</th><th>Price1</th><th>Accounting</th><th></th>
+            </tr>
+        </thead>
+        <tbody>
+        @foreach (ArticleListItem a in _items)
+        {
+            <tr class="@(a.Disabled ? "table-secondary" : null)">
+                <td>@a.Code</td>
+                <td>@a.Designation</td>
+                <td>@a.BarCode</td>
+                <td>@a.Price1.ToString("0.##")</td>
+                <td>@a.Accounting.ToString("0.###")</td>
+                <td class="text-nowrap">
+                    <a href="@($"articles/{a.Oid}")">Edit</a>
+                    <button class="btn btn-link btn-sm p-0 ms-2" @onclick="() => ToggleDisabled(a)">
+                        @(a.Disabled ? "Enable" : "Disable")
+                    </button>
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table>
+    <div class="form-text">Showing @_items.Count row(s).</div>
+}
+
+@code {
+    private string _query = string.Empty;
+    private bool _includeDisabled;
+    private string? _error;
+    private string? _status;
+    private List<ArticleListItem> _items = new();
+
+    protected override void OnInitialized() => Reload();
+
+    private void Reload()
+    {
+        _error = null;
+        _items = new();
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            _items = ArticleService.Search(_query, _includeDisabled).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void ToggleDisabled(ArticleListItem a)
+    {
+        _error = null;
+        _status = null;
+        try
+        {
+            (bool ok, string message) = ArticleService.SetDisabled(a.Oid, !a.Disabled);
+            if (!ok)
+            {
+                _error = message;
+                return;
+            }
+
+            _status = message;
+            Reload();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+}

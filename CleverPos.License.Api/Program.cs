@@ -17,12 +17,15 @@ string connectionString = builder.Configuration.GetConnectionString("DefaultConn
 builder.Services.Configure<LicenseSigningOptions>(builder.Configuration.GetSection(LicenseSigningOptions.SectionName));
 builder.Services.Configure<AppUpdateOptions>(builder.Configuration.GetSection(AppUpdateOptions.SectionName));
 builder.Services.Configure<OwnerAuthOptions>(builder.Configuration.GetSection(OwnerAuthOptions.SectionName));
+builder.Services.Configure<PosProvisioningOptions>(builder.Configuration.GetSection(PosProvisioningOptions.SectionName));
 builder.Services.AddDbContext<LicenseDbContext>(options =>
     options.UseMySql(connectionString, new MySqlServerVersion(new Version(8, 0, 36))));
 
 builder.Services.AddScoped<LicenseService>();
 builder.Services.AddScoped<OwnerAuthService>();
 builder.Services.AddScoped<CloudSyncService>();
+builder.Services.AddScoped<CompanyPosCatalogService>();
+builder.Services.AddScoped<PosProvisioningService>();
 builder.Services.AddSignalR();
 builder.Services.AddHttpClient("google-oauth");
 builder.Services.AddCors(options =>

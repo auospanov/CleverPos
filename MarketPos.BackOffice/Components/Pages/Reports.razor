@@ -1,0 +1,112 @@
+@page "/reports"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IReportAppService ReportService
+
+<PageTitle>Reports — MarketPos</PageTitle>
+
+<h1>Sales summary</h1>
+<p class="text-muted">From <code>fin_documentfinancemaster</code> (cancelled status A excluded from totals).</p>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+}
+else
+{
+    <p class="text-muted">@Tenant.CompanyName</p>
+    <div class="row g-2 mb-3" style="max-width: 640px;">
+        <div class="col-md-4">
+            <label class="form-label">From</label>
+            <InputDate class="form-control" @bind-Value="_from" />
+        </div>
+        <div class="col-md-4">
+            <label class="form-label">To</label>
+            <InputDate class="form-control" @bind-Value="_to" />
+        </div>
+        <div class="col-md-4 d-flex align-items-end">
+            <button class="btn btn-primary w-100" @onclick="Reload">Run</button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    else if (_summary != null)
+    {
+        <div class="row mb-3" style="max-width: 720px;">
+            <div class="col-md-4">
+                <div class="card"><div class="card-body">
+                    <div class="text-muted">Documents</div>
+                    <div class="fs-4">@_summary.DocumentCount</div>
+                </div></div>
+            </div>
+            <div class="col-md-4">
+                <div class="card"><div class="card-body">
+                    <div class="text-muted">Total</div>
+                    <div class="fs-4">@_summary.TotalFinal.ToString("0.##")</div>
+                </div></div>
+            </div>
+            <div class="col-md-4">
+                <div class="card"><div class="card-body">
+                    <div class="text-muted">Cancelled</div>
+                    <div class="fs-4">@_summary.CancelledCount</div>
+                </div></div>
+            </div>
+        </div>
+
+        <table class="table table-sm table-striped" style="max-width: 720px;">
+            <thead>
+                <tr><th>Day</th><th>Docs</th><th>Total</th><th>Cancelled</th></tr>
+            </thead>
+            <tbody>
+            @foreach (SalesDayRow row in _summary.ByDay)
+            {
+                <tr>
+                    <td>@row.Day.ToString("yyyy-MM-dd")</td>
+                    <td>@row.DocumentCount</td>
+                    <td>@row.TotalFinal.ToString("0.##")</td>
+                    <td>@row.CancelledCount</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    private DateTime _from = DateTime.Today.AddDays(-7);
+    private DateTime _to = DateTime.Today;
+    private SalesSummaryDto? _summary;
+    private string? _error;
+
+    protected override void OnInitialized() => Reload();
+
+    private void Reload()
+    {
+        _error = null;
+        _summary = null;
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_to < _from)
+            {
+                _error = "To date must be on or after From date.";
+                return;
+            }
+
+            _summary = ReportService.GetSalesSummary(_from, _to);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+}

@@ -1,0 +1,114 @@
+@page "/smoke"
+@rendermode InteractiveServer
+@using DevExpress.Xpo
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Xpo
+@inject ICompanyTenantContext Tenant
+@inject ScopedXpoSession Xpo
+@implements IDisposable
+
+<PageTitle>XPO Smoke — MarketPos BackOffice</PageTitle>
+
+<h1>XPO smoke</h1>
+<p class="text-muted">
+    Reads <code>fin_article</code> and <code>fin_warehouse</code> via scoped XPO Session (same POS schema as thick client).
+</p>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">
+        Select a company first on <a href="company">Company</a>.
+    </div>
+}
+else if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert alert-danger">
+        <div>@_error</div>
+        <div class="small mt-2">Company: @Tenant.CompanyName · @Tenant.PosProvider</div>
+    </div>
+}
+else
+{
+    <p>
+        <strong>@Tenant.CompanyName</strong>
+        · warehouses: @_warehouses.Count · articles (top @_articles.Count)
+    </p>
+
+    <h3>Warehouses (stores)</h3>
+    <table class="table table-sm table-striped">
+        <thead>
+            <tr><th>Code</th><th>Name</th><th>Default</th><th>Oid</th></tr>
+        </thead>
+        <tbody>
+        @foreach (WebFinWarehouse w in _warehouses)
+        {
+            <tr>
+                <td>@w.Code</td>
+                <td>@w.Designation</td>
+                <td>@(w.IsDefault ? "yes" : "")</td>
+                <td><code>@w.Oid</code></td>
+            </tr>
+        }
+        </tbody>
+    </table>
+
+    <h3>Articles</h3>
+    <table class="table table-sm table-striped">
+        <thead>
+            <tr><th>Code</th><th>Designation</th><th>Accounting</th><th>Oid</th></tr>
+        </thead>
+        <tbody>
+        @foreach (WebFinArticle a in _articles)
+        {
+            <tr>
+                <td>@a.Code</td>
+                <td>@a.Designation</td>
+                <td>@a.Accounting</td>
+                <td><code>@a.Oid</code></td>
+            </tr>
+        }
+        </tbody>
+    </table>
+}
+
+@code {
+    private readonly List<WebFinArticle> _articles = new();
+    private readonly List<WebFinWarehouse> _warehouses = new();
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            Session session = Xpo.Session;
+            _warehouses.AddRange(session.Query<WebFinWarehouse>()
+                .Where(w => !w.Disabled)
+                .OrderBy(w => w.Code)
+                .Take(50)
+                .ToList());
+            _articles.AddRange(session.Query<WebFinArticle>()
+                .Where(a => !a.Disabled)
+                .OrderBy(a => a.Code)
+                .Take(50)
+                .ToList());
+        }
+        catch (Exception ex)
+        {
+            _error = ex.GetType().Name + ": " + ex.Message;
+            if (ex.InnerException != null)
+            {
+                _error += " → " + ex.InnerException.Message;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        // ScopedXpoSession disposed by DI; nothing else.
+    }
+}

@@ -1,0 +1,181 @@
+@page "/agent"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@inject LocalAgentClient AgentClient
+
+<PageTitle>Local Agent — MarketPos</PageTitle>
+
+<h1>Local Agent</h1>
+<p class="text-muted">
+    Bridge to till hardware. Run <code>MarketPos.LocalAgent</code> on the POS PC
+    (<code>@AgentClient.BaseUrl</code>).
+</p>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert alert-danger">@_error</div>
+}
+@if (!string.IsNullOrEmpty(_status))
+{
+    <div class="alert alert-success">@_status</div>
+}
+
+<div class="mb-3">
+    <button class="btn btn-primary" @onclick="RefreshHealth" disabled="@_busy">Check health</button>
+    <button class="btn btn-outline-secondary ms-2" @onclick="LoadPrinters" disabled="@_busy">List printers</button>
+</div>
+
+@if (_health != null)
+{
+    <div class="card mb-3" style="max-width: 520px;">
+        <div class="card-body">
+            <div><strong>@_health.Status</strong> · @_health.Service</div>
+            <div class="text-muted">@_health.Machine · @_health.Utc</div>
+        </div>
+    </div>
+}
+
+@if (_printers.Count > 0)
+{
+    <h3>Printers</h3>
+    <div class="mb-2" style="max-width: 480px;">
+        <select class="form-select" @bind="_selectedPrinter">
+            @foreach (string p in _printers)
+            {
+                <option value="@p">@p</option>
+            }
+        </select>
+    </div>
+    <button class="btn btn-outline-primary mb-4" @onclick="TestPrint" disabled="@(_busy || string.IsNullOrEmpty(_selectedPrinter))">
+        Send test print
+    </button>
+}
+
+<div class="card" style="max-width: 520px;">
+    <div class="card-body">
+        <h5 class="card-title">Terminal TCP ping</h5>
+        <div class="row g-2">
+            <div class="col-8">
+                <input class="form-control" @bind="_termHost" placeholder="192.168.1.50" />
+            </div>
+            <div class="col-4">
+                <input class="form-control" type="number" @bind="_termPort" />
+            </div>
+        </div>
+        <button class="btn btn-outline-primary mt-2" @onclick="PingTerminal" disabled="@_busy">Ping</button>
+        @if (_ping != null)
+        {
+            <div class="mt-2 @(_ping.Ok ? "text-success" : "text-danger")">
+                @(_ping.Ok ? "OK" : "Fail") — @_ping.Message
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private bool _busy;
+    private string? _error;
+    private string? _status;
+    private LocalAgentHealth? _health;
+    private List<string> _printers = new();
+    private string _selectedPrinter = string.Empty;
+    private string _termHost = "127.0.0.1";
+    private int _termPort = 8080;
+    private TerminalPingResult? _ping;
+
+    private async Task RefreshHealth()
+    {
+        _error = null;
+        _status = null;
+        _busy = true;
+        try
+        {
+            _health = await AgentClient.GetHealthAsync(CancellationToken.None);
+            if (_health == null)
+            {
+                _error = $"Agent not reachable at {AgentClient.BaseUrl}";
+            }
+            else
+            {
+                _status = "Agent online.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _health = null;
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task LoadPrinters()
+    {
+        _error = null;
+        _busy = true;
+        try
+        {
+            _printers = (await AgentClient.GetPrintersAsync(CancellationToken.None)).ToList();
+            _selectedPrinter = _printers.FirstOrDefault() ?? string.Empty;
+            _status = $"{_printers.Count} printer(s).";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task TestPrint()
+    {
+        _error = null;
+        _busy = true;
+        try
+        {
+            (bool ok, string message) = await AgentClient.PrintTextAsync(
+                _selectedPrinter,
+                $"MarketPos BackOffice test\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}\n",
+                CancellationToken.None);
+            if (ok)
+            {
+                _status = "Print job sent.";
+            }
+            else
+            {
+                _error = message;
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task PingTerminal()
+    {
+        _error = null;
+        _busy = true;
+        try
+        {
+            _ping = await AgentClient.PingTerminalAsync(_termHost, _termPort, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _ping = null;
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

@@ -1,0 +1,77 @@
+@page "/customers"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject ICustomerAppService CustomerService
+
+<PageTitle>Customers — MarketPos</PageTitle>
+
+<h1>Customers</h1>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+}
+else
+{
+    <p class="text-muted">@Tenant.CompanyName</p>
+    <div class="alert alert-info py-2">
+        Name/address may be SoftVendor-encrypted in POS DB — until decrypt is wired, use Code / CodeInternal.
+    </div>
+    <div class="input-group mb-3" style="max-width: 420px;">
+        <input class="form-control" @bind="_query" @bind:event="oninput" placeholder="Code / name" />
+        <button class="btn btn-primary" @onclick="Reload">Search</button>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    else
+    {
+        <table class="table table-sm table-striped">
+            <thead>
+                <tr><th>Code</th><th>CodeInternal</th><th>Name</th></tr>
+            </thead>
+            <tbody>
+            @foreach (CustomerListItem c in _items)
+            {
+                <tr>
+                    <td>@c.Code</td>
+                    <td>@c.CodeInternal</td>
+                    <td>@c.NameDisplay</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        <div class="form-text">Showing @_items.Count row(s).</div>
+    }
+}
+
+@code {
+    private string _query = string.Empty;
+    private string? _error;
+    private List<CustomerListItem> _items = new();
+
+    protected override void OnInitialized() => Reload();
+
+    private void Reload()
+    {
+        _error = null;
+        _items = new();
+        if (!Tenant.IsSelected)
+        {
+            return;
+        }
+
+        try
+        {
+            _items = CustomerService.Search(_query).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+}
