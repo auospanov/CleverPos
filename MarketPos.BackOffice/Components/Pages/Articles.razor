@@ -1,4 +1,4 @@
-@page "/articles"
+@page "/office/articles"
 @rendermode InteractiveServer
 @using MarketPos.BackOffice.Services
 @using MarketPos.BackOffice.Services.App
@@ -11,7 +11,7 @@
 
 @if (!Tenant.IsSelected)
 {
-    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+    <div class="alert alert-warning">Select a company on <a href="/office/company">Company</a>.</div>
 }
 else
 {
@@ -25,7 +25,7 @@ else
             <input class="form-check-input" type="checkbox" id="incDis" @bind="_includeDisabled" @bind:after="Reload" />
             <label class="form-check-label" for="incDis">Show disabled</label>
         </div>
-        <a class="btn btn-success" href="articles/new">New article</a>
+        <a class="btn btn-success" href="/office/articles/new">New article</a>
     </div>
 
     @if (!string.IsNullOrEmpty(_error))
@@ -53,7 +53,7 @@ else
                 <td>@a.Price1.ToString("0.##")</td>
                 <td>@a.Accounting.ToString("0.###")</td>
                 <td class="text-nowrap">
-                    <a href="@($"articles/{a.Oid}")">Edit</a>
+                    <a href="@($"/office/articles/{a.Oid}")">Edit</a>
                     <button class="btn btn-link btn-sm p-0 ms-2" @onclick="() => ToggleDisabled(a)">
                         @(a.Disabled ? "Enable" : "Disable")
                     </button>

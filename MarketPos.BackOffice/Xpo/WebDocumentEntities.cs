@@ -128,6 +128,51 @@ public class WebFinDocumentFinanceMaster : XPCustomObject
         set => SetPropertyValue(nameof(Payed), ref _payed, value);
     }
 
+    private DateTime? _payedDate;
+    public DateTime? PayedDate
+    {
+        get => _payedDate;
+        set => SetPropertyValue(nameof(PayedDate), ref _payedDate, value);
+    }
+
+    private DateTime? _createdAt;
+    public DateTime? CreatedAt
+    {
+        get => _createdAt;
+        set => SetPropertyValue(nameof(CreatedAt), ref _createdAt, value);
+    }
+
+    private decimal _totalGross;
+    public decimal TotalGross
+    {
+        get => _totalGross;
+        set => SetPropertyValue(nameof(TotalGross), ref _totalGross, value);
+    }
+
+    private string? _notes;
+    [Size(SizeAttribute.Unlimited)]
+    public string? Notes
+    {
+        get => _notes;
+        set => SetPropertyValue(nameof(Notes), ref _notes, value);
+    }
+
+    private string? _documentDate;
+    [Size(19)]
+    public string? DocumentDate
+    {
+        get => _documentDate;
+        set => SetPropertyValue(nameof(DocumentDate), ref _documentDate, value);
+    }
+
+    private string? _systemEntryDate;
+    [Size(50)]
+    public string? SystemEntryDate
+    {
+        get => _systemEntryDate;
+        set => SetPropertyValue(nameof(SystemEntryDate), ref _systemEntryDate, value);
+    }
+
     private WebFinDocumentFinanceType? _documentType;
 
     [Persistent("DocumentType")]
@@ -135,6 +180,24 @@ public class WebFinDocumentFinanceMaster : XPCustomObject
     {
         get => _documentType;
         set => SetPropertyValue(nameof(DocumentType), ref _documentType, value);
+    }
+
+    private WebFinConfigurationPaymentMethod? _paymentMethod;
+
+    [Persistent("PaymentMethod")]
+    public WebFinConfigurationPaymentMethod? PaymentMethod
+    {
+        get => _paymentMethod;
+        set => SetPropertyValue(nameof(PaymentMethod), ref _paymentMethod, value);
+    }
+
+    private WebCfgConfigurationCurrency? _currency;
+
+    [Persistent("Currency")]
+    public WebCfgConfigurationCurrency? Currency
+    {
+        get => _currency;
+        set => SetPropertyValue(nameof(Currency), ref _currency, value);
     }
 
     private bool _disabled;
@@ -219,6 +282,47 @@ public class WebFinDocumentFinanceDetail : XPCustomObject
     {
         get => _documentMaster;
         set => SetPropertyValue(nameof(DocumentMaster), ref _documentMaster, value);
+    }
+
+    private WebFinArticle? _article;
+
+    [Persistent("Article")]
+    public WebFinArticle? Article
+    {
+        get => _article;
+        set => SetPropertyValue(nameof(Article), ref _article, value);
+    }
+
+    private string? _warehouse;
+
+    /// <summary>Legacy column is varchar blob (often JSON/oids), not a FK.</summary>
+    [Size(SizeAttribute.Unlimited)]
+    [Persistent("Warehouse")]
+    public string? Warehouse
+    {
+        get => _warehouse;
+        set => SetPropertyValue(nameof(Warehouse), ref _warehouse, value);
+    }
+
+    private decimal _totalNet;
+    public decimal TotalNet
+    {
+        get => _totalNet;
+        set => SetPropertyValue(nameof(TotalNet), ref _totalNet, value);
+    }
+
+    private decimal _totalGross;
+    public decimal TotalGross
+    {
+        get => _totalGross;
+        set => SetPropertyValue(nameof(TotalGross), ref _totalGross, value);
+    }
+
+    private DateTime? _createdAt;
+    public DateTime? CreatedAt
+    {
+        get => _createdAt;
+        set => SetPropertyValue(nameof(CreatedAt), ref _createdAt, value);
     }
 
     private bool _disabled;

@@ -1,15 +1,21 @@
-@page "/company"
+@page "/office/company"
 @rendermode InteractiveServer
+@using MarketPos.BackOffice.Options
 @using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
 @inject ICompanyTenantContext Tenant
 @inject CompanyConnectionResolver Resolver
+@inject OwnerSession Owner
+@inject OwnerTokenValidator TokenValidator
+@inject IDemoSeedAppService DemoSeed
 @inject NavigationManager Nav
+@inject Microsoft.Extensions.Options.IOptions<OwnerAuthClientOptions> OwnerAuthOpts
 
-<PageTitle>Company — MarketPos BackOffice</PageTitle>
+<PageTitle>Company — MarketPos Office</PageTitle>
 
 <h1>Company / POS database</h1>
 <p class="text-muted">
-    P0/P1: select the company database (one MySQL schema per company). Stores = warehouses inside that DB.
+    Select the company database. For a quick check use <strong>Demo company</strong> then <strong>Prepare demo data</strong>.
 </p>
 
 @if (!string.IsNullOrEmpty(_error))
@@ -20,6 +26,16 @@
 {
     <div class="alert alert-success">@_status</div>
 }
+
+<div class="card mb-3 border-primary">
+    <div class="card-body">
+        <h5 class="card-title">Быстрая проверка</h5>
+        <p class="text-muted mb-2">1) Demo company → 2) Prepare demo data → 3) открыть <a href="/pos">Кассу</a> и продать товар.</p>
+        <button class="btn btn-primary" @onclick="UseDevTenant" disabled="@_busy">1. Demo company</button>
+        <button class="btn btn-success ms-2" @onclick="PrepareDemo" disabled="@(_busy || !Tenant.IsSelected)">2. Prepare demo data</button>
+        <a class="btn btn-outline-dark ms-2" href="/pos">3. Открыть кассу</a>
+    </div>
+</div>
 
 <div class="card mb-3">
     <div class="card-body">
@@ -33,22 +49,49 @@
         {
             <p class="mb-0 text-muted">No company selected.</p>
         }
+        @if (Owner.IsAuthenticated)
+        {
+            <p class="mb-0 mt-2 text-muted">Owner: @(Owner.DisplayName ?? Owner.Email)</p>
+        }
     </div>
 </div>
 
 <div class="mb-3">
-    <button class="btn btn-primary" @onclick="UseDevTenant" disabled="@_busy">Use DevTenant from appsettings</button>
-    <button class="btn btn-outline-secondary ms-2" @onclick="Clear" disabled="@_busy">Clear</button>
+    <button class="btn btn-outline-secondary" @onclick="Clear" disabled="@_busy">Clear</button>
+    <a class="btn btn-link" href="@OwnerAuthOpts.Value.CabinetLoginUrl">Кабинет</a>
 </div>
+
+@if (_ownerTenants.Count > 0)
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <h5 class="card-title">My companies (owner JWT)</h5>
+            <ul class="list-unstyled mb-0">
+                @foreach (OwnerTenantListItem t in _ownerTenants)
+                {
+                    <li class="mb-2">
+                        <button class="btn btn-outline-primary btn-sm" disabled="@(!t.HasPosConnection || _busy)"
+                                @onclick="() => SelectOwnerTenant(t)">
+                            @t.CompanyName
+                        </button>
+                        @if (!t.HasPosConnection)
+                        {
+                            <span class="text-muted"> — POS DB not provisioned</span>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    </div>
+}
 
 <div class="card">
     <div class="card-body">
-        <h5 class="card-title">Resolve from License.Api</h5>
+        <h5 class="card-title">Resolve by License Guid (admin key)</h5>
         <div class="input-group" style="max-width: 420px;">
             <input class="form-control" @bind="_licenseIdText" placeholder="License Guid" />
             <button class="btn btn-outline-primary" @onclick="ResolveFromApi" disabled="@_busy">Load</button>
         </div>
-        <div class="form-text">Calls GET /api/backoffice/tenants/{licenseId}/connection with X-Admin-Api-Key.</div>
     </div>
 </div>
 
@@ -57,6 +100,80 @@
     private string? _error;
     private string? _status;
     private bool _busy;
+    private List<OwnerTenantListItem> _ownerTenants = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AcceptTokenFromQueryAsync();
+        if (Owner.IsAuthenticated)
+        {
+            await LoadOwnerTenantsAsync();
+        }
+    }
+
+    private async Task AcceptTokenFromQueryAsync()
+    {
+        if (!Uri.TryCreate(Nav.Uri, UriKind.Absolute, out Uri? uri))
+        {
+            return;
+        }
+
+        string? token = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query)
+            .TryGetValue("token", out var values) ? values.FirstOrDefault() : null;
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return;
+        }
+
+        if (TokenValidator.TryValidate(token, out Guid ownerId, out string? email, out string? display))
+        {
+            Owner.Set(token, ownerId, email, display);
+            _status = $"Signed in as {display ?? email}";
+            Nav.NavigateTo("/office/company", replace: true);
+        }
+        else
+        {
+            _error = "Invalid owner token.";
+        }
+
+        await Task.CompletedTask;
+    }
+
+    private async Task LoadOwnerTenantsAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Owner.AccessToken))
+        {
+            return;
+        }
+
+        _ownerTenants = (await Resolver.ListOwnerTenantsAsync(Owner.AccessToken, CancellationToken.None)).ToList();
+    }
+
+    private async Task SelectOwnerTenant(OwnerTenantListItem item)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            CompanyTenantInfo? info = await Resolver.ResolveForOwnerAsync(item.LicenseId, Owner.AccessToken!, CancellationToken.None);
+            if (info == null)
+            {
+                _error = "Could not resolve POS connection for owner.";
+                return;
+            }
+
+            Tenant.Select(info.Value.LicenseId, info.Value.CompanyName, info.Value.ConnectionString, info.Value.PosProvider);
+            _status = $"Selected {info.Value.CompanyName}";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
 
     private void UseDevTenant()
     {
@@ -64,12 +181,45 @@
         _status = null;
         if (!Resolver.TryGetDevTenant(out CompanyTenantInfo info))
         {
-            _error = "BackOffice:DevTenant:ConnectionString is empty in appsettings.";
+            _error = "DevTenant connection string empty (BackOffice:DevTenant).";
             return;
         }
 
         Tenant.Select(info.LicenseId, info.CompanyName, info.ConnectionString, info.PosProvider);
         _status = $"Selected {info.CompanyName}";
+    }
+
+    private void PrepareDemo()
+    {
+        _error = null;
+        _status = null;
+        if (!Tenant.IsSelected)
+        {
+            _error = "Сначала выберите Demo company.";
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            (bool ok, string message) = DemoSeed.EnsureDemoData();
+            if (ok)
+            {
+                _status = message;
+            }
+            else
+            {
+                _error = message;
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task ResolveFromApi()
@@ -88,7 +238,7 @@
             CompanyTenantInfo? info = await Resolver.ResolveFromLicenseApiAsync(licenseId, CancellationToken.None);
             if (info == null)
             {
-                _error = "License.Api did not return a POS connection (check AdminApiKey / PosConnectionString).";
+                _error = "License.Api did not return a POS connection.";
                 return;
             }
 

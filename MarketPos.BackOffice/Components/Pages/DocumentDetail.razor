@@ -1,4 +1,4 @@
-@page "/documents/{Oid:guid}"
+@page "/office/documents/{Oid:guid}"
 @rendermode InteractiveServer
 @using MarketPos.BackOffice.Services
 @using MarketPos.BackOffice.Services.App
@@ -9,21 +9,21 @@
 
 @if (!Tenant.IsSelected)
 {
-    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+    <div class="alert alert-warning">Select a company on <a href="/office/company">Company</a>.</div>
 }
 else if (!string.IsNullOrEmpty(_error))
 {
     <div class="alert alert-danger">@_error</div>
-    <p><a href="documents">← Back</a></p>
+    <p><a href="/office/documents">← Back</a></p>
 }
 else if (_doc == null)
 {
     <div class="alert alert-warning">Document not found.</div>
-    <p><a href="documents">← Back</a></p>
+    <p><a href="/office/documents">← Back</a></p>
 }
 else
 {
-    <p><a href="documents">← Documents</a></p>
+    <p><a href="/office/documents">← Documents</a></p>
     <h1>@_doc.DocumentNumber</h1>
     <p class="text-muted">@_doc.DocumentType · @_doc.Date.ToString("yyyy-MM-dd HH:mm") · status @_doc.Status</p>
 

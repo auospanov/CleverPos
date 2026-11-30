@@ -1,36 +1,46 @@
-# MarketPos.BackOffice
+# MarketPos.Web (BackOffice + POS)
 
-Blazor Server BackOffice on **XPO** (fast path). One POS MySQL database per company; stores = `fin_warehouse`.
+Blazor Server on **XPO**. One POS MySQL database per company; stores = `fin_warehouse`.
 
-## Run
+| Path | App |
+|------|-----|
+| `/office` | BackOffice (articles, stock, documents, …) |
+| `/pos` | Web cash register (cart, cash/card, stock deduct) |
 
-1. Ensure company POS DB exists (same schema as thick client) and set `BackOffice:DevTenant:ConnectionString` in `appsettings.json`.
-2. Optional: run `CleverPos.License.Api` and fill `licenses.PosConnectionString` for API resolve.
-3. `dotnet run --project MarketPos.BackOffice`
+## Run locally
 
-Open `/company` → Use DevTenant → `/articles`, `/customers`, `/stock` (or `/smoke`).
+```powershell
+dotnet run --project MarketPos.BackOffice
+```
 
-## R1 screens
+Open http://localhost:5270/office and http://localhost:5270/pos.
 
-| Path | Service |
-|------|---------|
-| `/articles` · `/articles/new` · `/articles/{oid}` | `IArticleAppService` (CRUD) |
-| `/customers` | `ICustomerAppService` |
-| `/stock` | `IStockAppService` (filter by warehouse) |
-| `/documents` · `/documents/{oid}` | `IDocumentAppService` (read-only) |
-| `/users` | `IUserAppService` |
-| `/settings` | `ICompanySettingsAppService` (`COMPANY_*` prefs) |
-| `/reports` | `IReportAppService` (sales by day) |
-| `/agent` | `LocalAgentClient` → `MarketPos.LocalAgent` |
-| `/provision` | License.Api `POST .../provision` (CREATE DB + schema) |
+1. Set `BackOffice:DevTenant:ConnectionString` **or** sign in via cabinet token (`?token=`).
+2. Optional LocalAgent on the till: `dotnet run --project MarketPos.LocalAgent` (`http://127.0.0.1:5179`).
 
-Run Local Agent on the till: `dotnet run --project MarketPos.LocalAgent` (`http://127.0.0.1:5179`).
+## Auth
 
-Provisioning needs License.Api running, a license Guid in `cleverpos.licenses`, matching `AdminApiKey`, and MySQL admin rights.
+Cabinet (`License.Api` `/cabinet`) issues owner JWT. Links:
 
-## Notes
+- `/office?token=…`
+- `/pos?token=…`
 
-- `LogicPOS.Data` is .NET Framework 4.8 — this host uses thin XPO entity mappings to the **same tables**.
-- Do not let web auto-create schema (`SchemaAlreadyExists`).
-- Connection strings for tenants live in License.Api (`PosConnectionString`); browser never receives them (admin key endpoint only).
-- Customer `Name` may be SoftVendor-encrypted until decrypt is wired.
+Company list uses `GET /api/backoffice/tenants` (Bearer). Connection string via `…/connection-for-owner` (server-side only).
+
+`OwnerAuth:JwtSigningKey` must match License.Api.
+
+## Deploy
+
+```bash
+cd CleverPos.License.Api
+bash deploy.sh
+```
+
+- API `:5088`, Web `:5090`
+- Nginx snippet: `nginx.dominium-cabinet.conf` (`/office`, `/pos`, `/_blazor`, `/_framework`)
+
+## LocalAgent (till PC)
+
+Endpoints: `/health`, `/printers`, `/print/text`, `/terminal/ping`, `/terminal/charge`, `/fiscal/sale`, `/fiscal/return`.
+
+Configure `LocalAgent` in `MarketPos.LocalAgent/appsettings.json` (printer, terminal host/port, Webkassa).

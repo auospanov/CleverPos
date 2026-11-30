@@ -1,4 +1,4 @@
-@page "/smoke"
+@page "/office/smoke"
 @rendermode InteractiveServer
 @using DevExpress.Xpo
 @using MarketPos.BackOffice.Services
@@ -17,7 +17,7 @@
 @if (!Tenant.IsSelected)
 {
     <div class="alert alert-warning">
-        Select a company first on <a href="company">Company</a>.
+        Select a company first on <a href="/office/company">Company</a>.
     </div>
 }
 else if (!string.IsNullOrEmpty(_error))

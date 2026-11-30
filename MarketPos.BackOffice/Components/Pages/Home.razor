@@ -1,16 +1,66 @@
-﻿@page "/"
+﻿@page "/office"
+@rendermode InteractiveServer
+@using MarketPos.BackOffice.Services
+@inject OwnerSession Owner
+@inject OwnerTokenValidator TokenValidator
+@inject NavigationManager Nav
 
-<PageTitle>MarketPos BackOffice</PageTitle>
+<PageTitle>MarketPos Office</PageTitle>
 
-<h1>MarketPos BackOffice</h1>
-<p>Web BackOffice on <strong>XPO</strong> — one POS DB per company, stores as warehouses.</p>
+@if (!string.IsNullOrEmpty(_status))
+{
+    <div class="alert alert-success">@_status</div>
+}
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert alert-danger">@_error</div>
+}
+
+<h1>MarketPos Office</h1>
+<p>Web BackOffice — one POS DB per company, stores as warehouses.</p>
 
 <ol>
-    <li><a href="company">Company DB</a> — select DevTenant / License.Api connection</li>
-    <li><a href="provision">Provision</a> — CREATE MySQL + POS schema for a license</li>
-    <li>R1+: <a href="articles">Articles</a> (CRUD) · <a href="customers">Customers</a> · <a href="stock">Stock</a></li>
-    <li>R2: <a href="documents">Documents</a> · <a href="users">Users</a></li>
-    <li>R3: <a href="settings">Settings</a> · <a href="reports">Reports</a></li>
-    <li>R4: <a href="agent">Local Agent</a> (printers / terminal ping)</li>
-    <li><a href="smoke">XPO smoke</a></li>
+    <li><a href="/office/company">Company DB</a> — select tenant / License.Api connection</li>
+    <li><a href="/office/provision">Provision</a> — CREATE MySQL + POS schema for a license</li>
+    <li><a href="/office/articles">Articles</a> · <a href="/office/customers">Customers</a> · <a href="/office/stock">Stock</a></li>
+    <li><a href="/office/documents">Documents</a> · <a href="/office/users">Users</a></li>
+    <li><a href="/office/settings">Settings</a> · <a href="/office/reports">Reports</a></li>
+    <li><a href="/office/agent">Local Agent</a></li>
+    <li><a href="/pos">POS (sales)</a></li>
 </ol>
+
+@code {
+    private string? _status;
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        if (!Uri.TryCreate(Nav.Uri, UriKind.Absolute, out Uri? uri))
+        {
+            return;
+        }
+
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        if (!query.TryGetValue("token", out var values))
+        {
+            return;
+        }
+
+        string? token = values.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return;
+        }
+
+        if (TokenValidator.TryValidate(token, out Guid ownerId, out string? email, out string? display))
+        {
+            Owner.Set(token, ownerId, email, display);
+            _status = $"Signed in as {display ?? email}";
+            Nav.NavigateTo("/office/company", replace: true);
+        }
+        else
+        {
+            _error = "Invalid owner token. Open Кабинет and try again.";
+        }
+    }
+}

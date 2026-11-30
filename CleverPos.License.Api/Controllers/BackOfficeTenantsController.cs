@@ -75,6 +75,42 @@ public class BackOfficeTenantsController : ControllerBase
         return Ok(tenant);
     }
 
+    /// <summary>
+    /// Owner-scoped resolve: connection string only if the caller owns the license.
+    /// Used by MarketPos.Web server (Bearer JWT), never for anonymous browsers.
+    /// </summary>
+    [HttpGet("{licenseId:guid}/connection-for-owner")]
+    [Authorize(AuthenticationSchemes =
+        OwnerAuthService.OwnerCookieScheme + "," +
+        OwnerAuthService.OwnerJwtScheme)]
+    public async Task<IActionResult> GetConnectionForOwner(Guid licenseId, CancellationToken ct)
+    {
+        if (!TryGetOwnerId(out Guid ownerId))
+        {
+            return Unauthorized();
+        }
+
+        IReadOnlyList<CompanyPosTenantDto> owned = await _catalog.GetTenantsForOwnerAsync(ownerId, ct)
+            .ConfigureAwait(false);
+        if (owned.All(t => t.LicenseId != licenseId))
+        {
+            return Forbid();
+        }
+
+        CompanyPosTenantDto? tenant = await _catalog.GetTenantAsync(licenseId, ct).ConfigureAwait(false);
+        if (tenant == null)
+        {
+            return NotFound();
+        }
+
+        if (!tenant.HasPosConnection)
+        {
+            return NotFound(new { message = "POS connection not configured for this company." });
+        }
+
+        return Ok(tenant);
+    }
+
     public class UpsertPosConnectionRequest
     {
         public string? PosDatabaseName { get; set; }

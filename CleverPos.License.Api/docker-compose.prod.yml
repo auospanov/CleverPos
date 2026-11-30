@@ -21,3 +21,23 @@ services:
       PosProvisioning__AdminConnectionString: ${POS_PROVISIONING_ADMIN_DB:-}
       PosProvisioning__XpoConnectionStringTemplate: ${POS_PROVISIONING_XPO_TEMPLATE:-}
       PosProvisioning__SchemaScriptPath: Provisioning/databaseschema.sql
+
+  web:
+    image: marketpos-web:latest
+    container_name: marketpos-web
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_URLS: http://+:${WEB_PORT:-5090}
+      BackOffice__LicenseApiBaseUrl: ${WEB_LICENSE_API_URL:-http://127.0.0.1:5088}
+      BackOffice__AdminApiKey: ${ADMIN_API_KEY:-change-me-admin-key}
+      BackOffice__LocalAgentBaseUrl: ${WEB_LOCAL_AGENT_URL:-http://127.0.0.1:5179}
+      BackOffice__DevTenant__LicenseId: ${WEB_DEV_LICENSE_ID:-00000000-0000-0000-0000-000000000001}
+      BackOffice__DevTenant__CompanyName: ${WEB_DEV_COMPANY_NAME:-Demo Company}
+      BackOffice__DevTenant__PosProvider: MySql
+      BackOffice__DevTenant__ConnectionString: ${WEB_DEV_CONNECTION_STRING:-XpoProvider=MySql;server=127.0.0.1;user id=root;password=Asd+12345678;database=marketpos_demo;CharSet=utf8;SslMode=none;Allow Public Key Retrieval=true}
+      OwnerAuth__JwtIssuer: ${OWNER_JWT_ISSUER:-https://api.dominium.kz}
+      OwnerAuth__JwtAudience: ${OWNER_JWT_AUDIENCE:-dominium.kz}
+      OwnerAuth__JwtSigningKey: ${OWNER_JWT_SIGNING_KEY:-CHANGE-ME-OWNER-JWT-KEY-32CHARS-MIN}
+      OwnerAuth__CabinetLoginUrl: ${OWNER_CABINET_LOGIN_URL:-http://127.0.0.1:5088/cabinet/login}

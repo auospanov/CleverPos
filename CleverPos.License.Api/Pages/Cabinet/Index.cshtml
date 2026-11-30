@@ -26,6 +26,15 @@
     }
 
     <section class="block">
+        <h2>Веб-приложения</h2>
+        <p class="sub">Офис (номенклатура, склад) и касса (продажи). Нужна привязанная лицензия с POS БД.</p>
+        <div class="row">
+            <a class="btn" href="/office?token=@Model.AccessToken">Офис</a>
+            <a class="btn" href="/pos?token=@Model.AccessToken" style="margin-left:.5rem">Касса</a>
+        </div>
+    </section>
+
+    <section class="block">
         <h2>Привязать лицензию</h2>
         <p class="sub">Введите LicenseKey из договора / письма активации.</p>
         <form method="post" asp-page-handler="Link" class="row">

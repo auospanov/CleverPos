@@ -1,4 +1,4 @@
-@page "/documents"
+@page "/office/documents"
 @rendermode InteractiveServer
 @using MarketPos.BackOffice.Services
 @using MarketPos.BackOffice.Services.App
@@ -11,7 +11,7 @@
 
 @if (!Tenant.IsSelected)
 {
-    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+    <div class="alert alert-warning">Select a company on <a href="/office/company">Company</a>.</div>
 }
 else
 {
@@ -44,7 +44,7 @@ else
                     <td>@d.EntityName</td>
                     <td>@d.TotalFinal.ToString("0.##")</td>
                     <td>@(d.Payed ? "yes" : "")</td>
-                    <td><a href="@($"documents/{d.Oid}")">Open</a></td>
+                    <td><a href="@($"/office/documents/{d.Oid}")">Open</a></td>
                 </tr>
             }
             </tbody>

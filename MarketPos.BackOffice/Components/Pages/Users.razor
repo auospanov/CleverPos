@@ -1,4 +1,4 @@
-@page "/users"
+@page "/office/users"
 @rendermode InteractiveServer
 @using MarketPos.BackOffice.Services
 @using MarketPos.BackOffice.Services.App
@@ -11,7 +11,7 @@
 
 @if (!Tenant.IsSelected)
 {
-    <div class="alert alert-warning">Select a company on <a href="company">Company</a>.</div>
+    <div class="alert alert-warning">Select a company on <a href="/office/company">Company</a>.</div>
 }
 else
 {

@@ -22,6 +22,7 @@ public class IndexModel : PageModel
     public string? StatusMessage { get; set; }
     public string? ErrorMessage { get; set; }
     public string LicenseKey { get; set; } = string.Empty;
+    public string? AccessToken { get; set; }
     public List<LicenseRow> Licenses { get; set; } = new();
     public List<DashboardBlock> Dashboards { get; set; } = new();
 
@@ -41,6 +42,7 @@ public class IndexModel : PageModel
 
         DisplayName = owner.DisplayName;
         Email = owner.Email;
+        AccessToken = _auth.IssueJwt(owner);
         Licenses = owner.LicenseLinks
             .OrderBy(l => l.License.CompanyName)
             .Select(l => new LicenseRow

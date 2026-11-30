@@ -1,0 +1,21 @@
+@page "/"
+@inject NavigationManager Nav
+
+@code {
+    protected override void OnInitialized()
+    {
+        string relative = Nav.ToBaseRelativePath(Nav.Uri);
+        string query = string.Empty;
+        int q = relative.IndexOf('?');
+        if (q >= 0)
+        {
+            query = relative[q..];
+        }
+        else if (Uri.TryCreate(Nav.Uri, UriKind.Absolute, out Uri? abs) && !string.IsNullOrEmpty(abs.Query))
+        {
+            query = abs.Query;
+        }
+
+        Nav.NavigateTo("/office" + query, replace: true);
+    }
+}
