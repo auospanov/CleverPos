@@ -20,7 +20,7 @@ public sealed class CompanyConnectionResolver
     {
         info = default!;
         DevTenantOptions? dev = _options.DevTenant;
-        if (dev == null || string.IsNullOrWhiteSpace(dev.ConnectionString))
+        if (!_options.EnableDevTools || dev == null || string.IsNullOrWhiteSpace(dev.ConnectionString))
         {
             return false;
         }
@@ -93,8 +93,16 @@ public sealed class CompanyConnectionResolver
             string.IsNullOrWhiteSpace(payload.PosProvider) ? "MySql" : payload.PosProvider);
     }
 
+    public bool DevToolsEnabled => _options.EnableDevTools;
+
+    /// <summary>Admin-key lookup of ANY company — dev tools only (no ownership check).</summary>
     public async Task<CompanyTenantInfo?> ResolveFromLicenseApiAsync(Guid licenseId, CancellationToken ct)
     {
+        if (!_options.EnableDevTools)
+        {
+            return null;
+        }
+
         HttpClient client = _httpClientFactory.CreateClient("license-api");
         using HttpRequestMessage request = new(
             HttpMethod.Get,
@@ -128,6 +136,11 @@ public sealed class CompanyConnectionResolver
         bool force,
         CancellationToken ct)
     {
+        if (!_options.EnableDevTools)
+        {
+            return (false, "Provisioning from the web UI is disabled (BackOffice:EnableDevTools).", null);
+        }
+
         HttpClient client = _httpClientFactory.CreateClient("license-api");
         using HttpRequestMessage request = new(
             HttpMethod.Post,

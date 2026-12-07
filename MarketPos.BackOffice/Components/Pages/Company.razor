@@ -6,17 +6,12 @@
 @inject ICompanyTenantContext Tenant
 @inject CompanyConnectionResolver Resolver
 @inject OwnerSession Owner
-@inject OwnerTokenValidator TokenValidator
 @inject IDemoSeedAppService DemoSeed
-@inject NavigationManager Nav
 @inject Microsoft.Extensions.Options.IOptions<OwnerAuthClientOptions> OwnerAuthOpts
 
 <PageTitle>Company — MarketPos Office</PageTitle>
 
 <h1>Company / POS database</h1>
-<p class="text-muted">
-    Select the company database. For a quick check use <strong>Demo company</strong> then <strong>Prepare demo data</strong>.
-</p>
 
 @if (!string.IsNullOrEmpty(_error))
 {
@@ -27,15 +22,18 @@
     <div class="alert alert-success">@_status</div>
 }
 
-<div class="card mb-3 border-primary">
-    <div class="card-body">
-        <h5 class="card-title">Быстрая проверка</h5>
-        <p class="text-muted mb-2">1) Demo company → 2) Prepare demo data → 3) открыть <a href="/pos">Кассу</a> и продать товар.</p>
-        <button class="btn btn-primary" @onclick="UseDevTenant" disabled="@_busy">1. Demo company</button>
-        <button class="btn btn-success ms-2" @onclick="PrepareDemo" disabled="@(_busy || !Tenant.IsSelected)">2. Prepare demo data</button>
-        <a class="btn btn-outline-dark ms-2" href="/pos">3. Открыть кассу</a>
+@if (Resolver.DevToolsEnabled)
+{
+    <div class="card mb-3 border-warning">
+        <div class="card-body">
+            <h5 class="card-title">Dev tools: быстрая проверка</h5>
+            <p class="text-muted mb-2">1) Demo company → 2) Prepare demo data → 3) открыть <a href="/pos">Кассу</a> и продать товар.</p>
+            <button class="btn btn-primary" @onclick="UseDevTenant" disabled="@_busy">1. Demo company</button>
+            <button class="btn btn-success ms-2" @onclick="PrepareDemo" disabled="@(_busy || !Tenant.IsSelected)">2. Prepare demo data</button>
+            <a class="btn btn-outline-dark ms-2" href="/pos">3. Открыть кассу</a>
+        </div>
     </div>
-</div>
+}
 
 <div class="card mb-3">
     <div class="card-body">
@@ -65,7 +63,7 @@
 {
     <div class="card mb-3">
         <div class="card-body">
-            <h5 class="card-title">My companies (owner JWT)</h5>
+            <h5 class="card-title">My companies</h5>
             <ul class="list-unstyled mb-0">
                 @foreach (OwnerTenantListItem t in _ownerTenants)
                 {
@@ -84,16 +82,23 @@
         </div>
     </div>
 }
+else if (!Owner.IsDevLogin)
+{
+    <p class="text-muted">Нет компаний с POS БД. Привяжите лицензию в кабинете.</p>
+}
 
-<div class="card">
-    <div class="card-body">
-        <h5 class="card-title">Resolve by License Guid (admin key)</h5>
-        <div class="input-group" style="max-width: 420px;">
-            <input class="form-control" @bind="_licenseIdText" placeholder="License Guid" />
-            <button class="btn btn-outline-primary" @onclick="ResolveFromApi" disabled="@_busy">Load</button>
+@if (Resolver.DevToolsEnabled)
+{
+    <div class="card">
+        <div class="card-body">
+            <h5 class="card-title">Dev tools: resolve by License Guid (admin key)</h5>
+            <div class="input-group" style="max-width: 420px;">
+                <input class="form-control" @bind="_licenseIdText" placeholder="License Guid" />
+                <button class="btn btn-outline-primary" @onclick="ResolveFromApi" disabled="@_busy">Load</button>
+            </div>
         </div>
     </div>
-</div>
+}
 
 @code {
     private string _licenseIdText = string.Empty;
@@ -104,49 +109,11 @@
 
     protected override async Task OnInitializedAsync()
     {
-        await AcceptTokenFromQueryAsync();
-        if (Owner.IsAuthenticated)
+        await Owner.InitializeAsync();
+        if (!string.IsNullOrWhiteSpace(Owner.AccessToken))
         {
-            await LoadOwnerTenantsAsync();
+            _ownerTenants = (await Resolver.ListOwnerTenantsAsync(Owner.AccessToken, CancellationToken.None)).ToList();
         }
-    }
-
-    private async Task AcceptTokenFromQueryAsync()
-    {
-        if (!Uri.TryCreate(Nav.Uri, UriKind.Absolute, out Uri? uri))
-        {
-            return;
-        }
-
-        string? token = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query)
-            .TryGetValue("token", out var values) ? values.FirstOrDefault() : null;
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            return;
-        }
-
-        if (TokenValidator.TryValidate(token, out Guid ownerId, out string? email, out string? display))
-        {
-            Owner.Set(token, ownerId, email, display);
-            _status = $"Signed in as {display ?? email}";
-            Nav.NavigateTo("/office/company", replace: true);
-        }
-        else
-        {
-            _error = "Invalid owner token.";
-        }
-
-        await Task.CompletedTask;
-    }
-
-    private async Task LoadOwnerTenantsAsync()
-    {
-        if (string.IsNullOrWhiteSpace(Owner.AccessToken))
-        {
-            return;
-        }
-
-        _ownerTenants = (await Resolver.ListOwnerTenantsAsync(Owner.AccessToken, CancellationToken.None)).ToList();
     }
 
     private async Task SelectOwnerTenant(OwnerTenantListItem item)
@@ -181,7 +148,7 @@
         _status = null;
         if (!Resolver.TryGetDevTenant(out CompanyTenantInfo info))
         {
-            _error = "DevTenant connection string empty (BackOffice:DevTenant).";
+            _error = "DevTenant not available (BackOffice:EnableDevTools / DevTenant:ConnectionString).";
             return;
         }
 
@@ -193,7 +160,7 @@
     {
         _error = null;
         _status = null;
-        if (!Tenant.IsSelected)
+        if (!Resolver.DevToolsEnabled || !Tenant.IsSelected)
         {
             _error = "Сначала выберите Demo company.";
             return;
@@ -238,7 +205,7 @@
             CompanyTenantInfo? info = await Resolver.ResolveFromLicenseApiAsync(licenseId, CancellationToken.None);
             if (info == null)
             {
-                _error = "License.Api did not return a POS connection.";
+                _error = "License.Api did not return a POS connection (or dev tools are off).";
                 return;
             }
 

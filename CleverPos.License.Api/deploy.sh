@@ -70,22 +70,25 @@ echo "==> Build images and start on server"
 cd '${REMOTE_PATH}'
 cp -f CleverPos.License.Api/docker-compose.prod.yml docker-compose.yml
 if [ ! -f .env ]; then
-  if [ -f CleverPos.License.Api/.env.example ]; then
-    cp CleverPos.License.Api/.env.example .env
-  else
-    printf '%s\n' \
-      'ADMIN_API_KEY=change-me-admin-key' \
-      'ASPNETCORE_ENVIRONMENT=Production' \
-      'API_PORT=5088' \
-      'WEB_PORT=5090' \
-      'LICENSE_DB=Server=127.0.0.1;user id=root;password=Asd+12345678;database=cleverpos;charset=utf8mb4;default command timeout=1200;SslMode=none;AllowPublicKeyRetrieval=True' \
-      'OWNER_JWT_SIGNING_KEY=CHANGE-ME-OWNER-JWT-KEY-32CHARS-MIN' \
-      'OWNER_CABINET_LOGIN_URL=http://127.0.0.1:5088/cabinet/login' \
-      'WEB_LICENSE_API_URL=http://127.0.0.1:5088' \
-      > .env
-  fi
-  echo 'Created .env'
+  cp CleverPos.License.Api/.env.example .env
+  echo 'Created .env from .env.example — fill LICENSE_DB and the other values, then re-run deploy.'
 fi
+# Generate missing keys on the server (never in git). Existing values are kept.
+ensure_key() {
+  if ! grep -qE \"^\$1=.{32,}\" .env || grep -qiE \"^\$1=.*change-me\" .env; then
+    sed -i \"/^\$1=/d\" .env
+    echo \"\$1=\$(openssl rand -base64 48 | tr -d '\\n')\" >> .env
+    echo \"Generated \$1 in .env\"
+  fi
+}
+ensure_key OWNER_JWT_SIGNING_KEY
+ensure_key AGENT_JWT_SIGNING_KEY
+# ADMIN_API_KEY is also the /admin login password — not generated silently.
+if ! grep -qE '^ADMIN_API_KEY=.{16,}' .env || grep -qiE '^ADMIN_API_KEY=.*(change-me|dev-admin-key)' .env; then
+  echo 'ERROR: set a strong ADMIN_API_KEY (>=16 chars) in .env (it is the /admin password). Example: openssl rand -base64 24'
+  exit 1
+fi
+mkdir -p data/web-keys
 docker build -f CleverPos.License.Api/Dockerfile -t '${API_IMAGE}' .
 docker build -f MarketPos.BackOffice/Dockerfile -t '${WEB_IMAGE}' .
 docker compose -f docker-compose.yml up -d --force-recreate

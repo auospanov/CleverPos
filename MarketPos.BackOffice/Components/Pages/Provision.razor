@@ -12,6 +12,15 @@
     Requires an existing license row and matching AdminApiKey.
 </p>
 
+@if (!Resolver.DevToolsEnabled)
+{
+    <div class="alert alert-warning">
+        Provisioning from the web UI is disabled. Use the License.Api admin (admin key) or enable
+        <code>BackOffice:EnableDevTools</code> on a dev machine.
+    </div>
+    return;
+}
+
 @if (!string.IsNullOrEmpty(_error))
 {
     <div class="alert alert-danger">@_error</div>

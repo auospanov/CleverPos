@@ -7,15 +7,15 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_URLS: http://+:${API_PORT:-5088}
-      AdminApiKey: ${ADMIN_API_KEY:-change-me-admin-key}
-      ConnectionStrings__DefaultConnection: ${LICENSE_DB:-Server=127.0.0.1;user id=root;password=Asd+12345678;database=cleverpos;charset=utf8mb4;default command timeout=1200;SslMode=none;AllowPublicKeyRetrieval=True}
+      AdminApiKey: ${ADMIN_API_KEY:?set ADMIN_API_KEY in .env}
+      ConnectionStrings__DefaultConnection: ${LICENSE_DB:?set LICENSE_DB in .env}
       LicenseSigning__PrivateKeyXml: ${LICENSE_PRIVATE_KEY_XML:-}
       OwnerAuth__GoogleClientId: ${OWNER_GOOGLE_CLIENT_ID:-}
       OwnerAuth__GoogleClientSecret: ${OWNER_GOOGLE_CLIENT_SECRET:-}
       OwnerAuth__AppleClientId: ${OWNER_APPLE_CLIENT_ID:-}
       OwnerAuth__TelegramBotToken: ${OWNER_TELEGRAM_BOT_TOKEN:-}
       OwnerAuth__TelegramBotUsername: ${OWNER_TELEGRAM_BOT_USERNAME:-}
-      OwnerAuth__JwtSigningKey: ${OWNER_JWT_SIGNING_KEY:-CHANGE-ME-OWNER-JWT-KEY-32CHARS-MIN}
+      OwnerAuth__JwtSigningKey: ${OWNER_JWT_SIGNING_KEY:?set OWNER_JWT_SIGNING_KEY in .env}
       OwnerAuth__CabinetPublicOrigin: ${OWNER_CABINET_ORIGIN:-https://api.dominium.kz}
       PosProvisioning__Enabled: ${POS_PROVISIONING_ENABLED:-true}
       PosProvisioning__AdminConnectionString: ${POS_PROVISIONING_ADMIN_DB:-}
@@ -27,17 +27,24 @@ services:
     container_name: marketpos-web
     restart: unless-stopped
     network_mode: host
+    volumes:
+      # Data-protection keys: login cookies survive container restarts.
+      - ./data/web-keys:/keys
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_URLS: http://+:${WEB_PORT:-5090}
       BackOffice__LicenseApiBaseUrl: ${WEB_LICENSE_API_URL:-http://127.0.0.1:5088}
-      BackOffice__AdminApiKey: ${ADMIN_API_KEY:-change-me-admin-key}
-      BackOffice__LocalAgentBaseUrl: ${WEB_LOCAL_AGENT_URL:-http://127.0.0.1:5179}
+      BackOffice__AdminApiKey: ${ADMIN_API_KEY:?set ADMIN_API_KEY in .env}
+      BackOffice__DataProtectionKeysPath: /keys
+      BackOffice__TimeZoneId: ${WEB_TIME_ZONE:-Asia/Almaty}
+      # Demo company / demo seed / provisioning UI. Keep false on a public server.
+      BackOffice__EnableDevTools: ${WEB_ENABLE_DEV_TOOLS:-false}
       BackOffice__DevTenant__LicenseId: ${WEB_DEV_LICENSE_ID:-00000000-0000-0000-0000-000000000001}
       BackOffice__DevTenant__CompanyName: ${WEB_DEV_COMPANY_NAME:-Demo Company}
       BackOffice__DevTenant__PosProvider: MySql
-      BackOffice__DevTenant__ConnectionString: ${WEB_DEV_CONNECTION_STRING:-XpoProvider=MySql;server=127.0.0.1;user id=root;password=Asd+12345678;database=marketpos_demo;CharSet=utf8;SslMode=none;Allow Public Key Retrieval=true}
+      BackOffice__DevTenant__ConnectionString: ${WEB_DEV_CONNECTION_STRING:-}
       OwnerAuth__JwtIssuer: ${OWNER_JWT_ISSUER:-https://api.dominium.kz}
       OwnerAuth__JwtAudience: ${OWNER_JWT_AUDIENCE:-dominium.kz}
-      OwnerAuth__JwtSigningKey: ${OWNER_JWT_SIGNING_KEY:-CHANGE-ME-OWNER-JWT-KEY-32CHARS-MIN}
-      OwnerAuth__CabinetLoginUrl: ${OWNER_CABINET_LOGIN_URL:-http://127.0.0.1:5088/cabinet/login}
+      OwnerAuth__JwtSigningKey: ${OWNER_JWT_SIGNING_KEY:?set OWNER_JWT_SIGNING_KEY in .env}
+      OwnerAuth__CabinetLoginUrl: ${OWNER_CABINET_LOGIN_URL:-/cabinet/login}
+      AgentAuth__SigningKey: ${AGENT_JWT_SIGNING_KEY:?set AGENT_JWT_SIGNING_KEY in .env}

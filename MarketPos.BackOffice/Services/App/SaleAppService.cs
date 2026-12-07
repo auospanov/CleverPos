@@ -1,4 +1,5 @@
 using DevExpress.Xpo;
+using DevExpress.Xpo.DB.Exceptions;
 using MarketPos.BackOffice.Xpo;
 
 namespace MarketPos.BackOffice.Services.App;
@@ -8,16 +9,28 @@ public interface ISaleAppService
     IReadOnlyList<PosArticleItem> SearchArticles(string? query, int take = 80);
     IReadOnlyList<WarehouseListItem> ListWarehouses();
     IReadOnlyList<PaymentMethodItem> ListPaymentMethods();
-    SaleResult CompleteSale(SaleRequest request);
+
+    /// <summary>Validates the cart and prices it from the database. Writes nothing.</summary>
+    SaleQuote PrepareSale(SaleRequest request);
+
+    /// <summary>Saves the document and moves stock in one transaction, using the quoted prices.</summary>
+    SaleResult CompleteSale(SaleQuote quote, string? paymentReference);
 }
 
 public sealed class SaleAppService : ISaleAppService
 {
-    private readonly ScopedXpoSession _xpo;
+    private const int MaxSaveAttempts = 3;
+    private const decimal MaxLineQuantity = 100_000m;
 
-    public SaleAppService(ScopedXpoSession xpo)
+    private readonly ScopedXpoSession _xpo;
+    private readonly BusinessClock _clock;
+    private readonly ILogger<SaleAppService> _logger;
+
+    public SaleAppService(ScopedXpoSession xpo, BusinessClock clock, ILogger<SaleAppService> logger)
     {
         _xpo = xpo;
+        _clock = clock;
+        _logger = logger;
     }
 
     public IReadOnlyList<PosArticleItem> SearchArticles(string? query, int take = 80)
@@ -57,152 +70,201 @@ public sealed class SaleAppService : ISaleAppService
             .ToList();
     }
 
-    public SaleResult CompleteSale(SaleRequest request)
+    public SaleQuote PrepareSale(SaleRequest request)
     {
         if (request.Lines == null || request.Lines.Count == 0)
         {
-            return SaleResult.Fail("Cart is empty.");
+            return SaleQuote.Fail("Cart is empty.");
         }
 
-        Session session = _xpo.Session;
-        try
+        // Fresh unit of work: the circuit-wide Session caches objects and would serve stale prices.
+        using UnitOfWork uow = new(_xpo.Session.DataLayer);
+        WebFinWarehouse? warehouse = uow.GetObjectByKey<WebFinWarehouse>(request.WarehouseOid);
+        if (warehouse == null || warehouse.Disabled)
         {
-            WebFinWarehouse? warehouse = session.GetObjectByKey<WebFinWarehouse>(request.WarehouseOid);
-            if (warehouse == null || warehouse.Disabled)
-            {
-                return SaleResult.Fail("Warehouse not found.");
-            }
-
-            WebFinConfigurationPaymentMethod? payMethod = ResolvePaymentMethod(session, request.PaymentToken);
-            WebFinDocumentFinanceType? docType = session.Query<WebFinDocumentFinanceType>()
-                .FirstOrDefault(t => t.Acronym == "FS" || t.Acronym == "FR" || t.Acronym == "FT");
-            WebCfgConfigurationCurrency? currency = session.Query<WebCfgConfigurationCurrency>()
-                .FirstOrDefault(c => !c.Disabled && (c.Acronym == "KZT" || c.Acronym == "EUR"));
-
-            DateTime now = DateTime.Now;
-            string docNumber = $"WEB-{now:yyyyMMdd-HHmmss}-{Random.Shared.Next(100, 999)}";
-
-            decimal totalFinal = 0m;
-            List<(WebFinArticle Article, decimal Qty, decimal Price, decimal LineTotal)> resolved = new();
-            foreach (SaleLineRequest line in request.Lines)
-            {
-                if (line.Quantity <= 0)
-                {
-                    continue;
-                }
-
-                WebFinArticle? article = session.GetObjectByKey<WebFinArticle>(line.ArticleOid);
-                if (article == null || article.Disabled)
-                {
-                    return SaleResult.Fail($"Article {line.ArticleOid} not found.");
-                }
-
-                decimal price = line.UnitPrice > 0 ? line.UnitPrice : article.Price1;
-                decimal lineTotal = Math.Round(price * line.Quantity, 2, MidpointRounding.AwayFromZero);
-                totalFinal += lineTotal;
-                resolved.Add((article, line.Quantity, price, lineTotal));
-            }
-
-            if (resolved.Count == 0)
-            {
-                return SaleResult.Fail("No valid lines.");
-            }
-
-            WebFinDocumentFinanceMaster master = new(session)
-            {
-                Oid = Guid.NewGuid(),
-                CreatedAt = now,
-                Date = now,
-                DocumentDate = now.ToString("yyyy-MM-dd"),
-                SystemEntryDate = now.ToString("yyyy-MM-ddTHH:mm:ss"),
-                DocumentNumber = docNumber,
-                DocumentStatusStatus = "N",
-                DocumentType = docType,
-                PaymentMethod = payMethod,
-                Currency = currency,
-                EntityName = "Final Consumer",
-                EntityFiscalNumber = string.Empty,
-                TotalNet = totalFinal,
-                TotalTax = 0m,
-                TotalGross = totalFinal,
-                TotalFinal = totalFinal,
-                Payed = true,
-                PayedDate = now,
-                Disabled = false,
-                Notes = $"Web POS · {request.PaymentToken} · warehouse {warehouse.Code}"
-            };
-
-            uint ord = 1;
-            List<SaleReceiptLine> receiptLines = new();
-            foreach ((WebFinArticle article, decimal qty, decimal price, decimal lineTotal) in resolved)
-            {
-                WebFinDocumentFinanceDetail detail = new(session)
-                {
-                    Oid = Guid.NewGuid(),
-                    CreatedAt = now,
-                    Ord = ord++,
-                    Code = article.Code,
-                    Designation = article.Designation,
-                    Quantity = qty,
-                    Price = price,
-                    Vat = 0m,
-                    TotalNet = lineTotal,
-                    TotalGross = lineTotal,
-                    TotalFinal = lineTotal,
-                    DocumentMaster = master,
-                    Article = article,
-                    Warehouse = warehouse.Oid.ToString(),
-                    Disabled = false
-                };
-                _ = detail;
-
-                WebFinArticleWarehouse? stock = session.Query<WebFinArticleWarehouse>()
-                    .FirstOrDefault(s =>
-                        !s.Disabled &&
-                        s.Article != null &&
-                        s.Warehouse != null &&
-                        s.Article.Oid == article.Oid &&
-                        s.Warehouse.Oid == warehouse.Oid);
-                if (stock != null)
-                {
-                    stock.Quantity -= qty;
-                }
-                else
-                {
-                    stock = new WebFinArticleWarehouse(session)
-                    {
-                        Oid = Guid.NewGuid(),
-                        Article = article,
-                        Warehouse = warehouse,
-                        Quantity = -qty,
-                        Disabled = false
-                    };
-                    _ = stock;
-                }
-
-                article.Accounting -= qty;
-                receiptLines.Add(new SaleReceiptLine(article.Code, article.Designation, qty, price, lineTotal));
-            }
-
-            session.Save(master);
-            session.FlushChanges();
-
-            string receiptText = BuildReceiptText(docNumber, now, warehouse.Designation, receiptLines, totalFinal, payMethod?.Designation ?? request.PaymentToken);
-            return new SaleResult(true, "Sale completed.", master.Oid, docNumber, totalFinal, receiptText, null);
+            return SaleQuote.Fail("Warehouse not found.");
         }
-        catch (Exception ex)
+
+        List<SaleQuoteLine> lines = new();
+        foreach (IGrouping<Guid, SaleLineRequest> group in request.Lines.GroupBy(l => l.ArticleOid))
+        {
+            decimal qty = group.Sum(l => l.Quantity);
+            if (qty <= 0)
+            {
+                continue;
+            }
+
+            if (qty > MaxLineQuantity)
+            {
+                return SaleQuote.Fail($"Quantity too large for {group.Key}.");
+            }
+
+            WebFinArticle? article = uow.GetObjectByKey<WebFinArticle>(group.Key);
+            if (article == null || article.Disabled)
+            {
+                return SaleQuote.Fail($"Article {group.Key} not found.");
+            }
+
+            // Price always comes from the database, never from the browser.
+            decimal price = article.Price1;
+            if (price < 0)
+            {
+                return SaleQuote.Fail($"Invalid price for {article.Code}.");
+            }
+
+            decimal lineTotal = Math.Round(price * qty, 2, MidpointRounding.AwayFromZero);
+            lines.Add(new SaleQuoteLine(article.Oid, article.Code, article.Designation, qty, price, lineTotal));
+        }
+
+        if (lines.Count == 0)
+        {
+            return SaleQuote.Fail("No valid lines.");
+        }
+
+        string token = string.IsNullOrWhiteSpace(request.PaymentToken) ? "MONEY" : request.PaymentToken.Trim().ToUpperInvariant();
+        return new SaleQuote(
+            true,
+            "ok",
+            warehouse.Oid,
+            warehouse.Code,
+            warehouse.Designation,
+            token,
+            lines,
+            lines.Sum(l => l.Total));
+    }
+
+    public SaleResult CompleteSale(SaleQuote quote, string? paymentReference)
+    {
+        if (!quote.Ok || quote.Lines.Count == 0)
+        {
+            return SaleResult.Fail("Invalid quote.");
+        }
+
+        for (int attempt = 1; ; attempt++)
         {
             try
             {
-                session.DropChanges();
+                return SaveOnce(quote, paymentReference);
             }
-            catch
+            catch (LockingException) when (attempt < MaxSaveAttempts)
             {
-                // ignore
+                // Another till changed the same stock row — reload and retry with fresh values.
+                _logger.LogInformation("Stock row changed concurrently, retrying sale (attempt {Attempt})", attempt + 1);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Sale save failed");
+                return SaleResult.Fail(ex is LockingException
+                    ? "Остатки изменились на другой кассе, попробуйте ещё раз."
+                    : ex.Message);
+            }
+        }
+    }
+
+    private SaleResult SaveOnce(SaleQuote quote, string? paymentReference)
+    {
+        using UnitOfWork uow = new(_xpo.Session.DataLayer);
+
+        WebFinWarehouse warehouse = uow.GetObjectByKey<WebFinWarehouse>(quote.WarehouseOid)
+                                    ?? throw new InvalidOperationException("Warehouse not found.");
+        WebFinConfigurationPaymentMethod? payMethod = ResolvePaymentMethod(uow, quote.PaymentToken);
+        WebFinDocumentFinanceType? docType = uow.Query<WebFinDocumentFinanceType>()
+            .FirstOrDefault(t => t.Acronym == "FS" || t.Acronym == "FR" || t.Acronym == "FT");
+        WebCfgConfigurationCurrency? currency = uow.Query<WebCfgConfigurationCurrency>()
+            .FirstOrDefault(c => !c.Disabled && (c.Acronym == "KZT" || c.Acronym == "EUR"));
+
+        DateTime now = _clock.Now;
+        // Unique, sortable; NOT a LogicPOS fiscal series (no per-series numbering / hash chain yet).
+        string docNumber = $"WEB-{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+
+        WebFinDocumentFinanceMaster master = new(uow)
+        {
+            Oid = Guid.NewGuid(),
+            CreatedAt = now,
+            Date = now,
+            DocumentDate = now.ToString("yyyy-MM-dd"),
+            SystemEntryDate = now.ToString("yyyy-MM-ddTHH:mm:ss"),
+            DocumentNumber = docNumber,
+            DocumentStatusStatus = "N",
+            DocumentType = docType,
+            PaymentMethod = payMethod,
+            Currency = currency,
+            EntityName = "Final Consumer",
+            EntityFiscalNumber = string.Empty,
+            TotalNet = quote.Total,
+            TotalTax = 0m,
+            TotalGross = quote.Total,
+            TotalFinal = quote.Total,
+            Payed = true,
+            PayedDate = now,
+            Disabled = false,
+            Notes = $"Web POS · {quote.PaymentToken}" +
+                    (string.IsNullOrWhiteSpace(paymentReference) ? string.Empty : $" · RRN {paymentReference}") +
+                    $" · warehouse {warehouse.Code}"
+        };
+
+        uint ord = 1;
+        foreach (SaleQuoteLine line in quote.Lines)
+        {
+            WebFinArticle article = uow.GetObjectByKey<WebFinArticle>(line.ArticleOid)
+                                    ?? throw new InvalidOperationException($"Article {line.Code} not found.");
+
+            _ = new WebFinDocumentFinanceDetail(uow)
+            {
+                Oid = Guid.NewGuid(),
+                CreatedAt = now,
+                Ord = ord++,
+                Code = article.Code,
+                Designation = article.Designation,
+                Quantity = line.Quantity,
+                Price = line.Price,
+                Vat = 0m,
+                TotalNet = line.Total,
+                TotalGross = line.Total,
+                TotalFinal = line.Total,
+                DocumentMaster = master,
+                Article = article,
+                Warehouse = warehouse.Oid.ToString(),
+                Disabled = false
+            };
+
+            WebFinArticleWarehouse? stock = uow.Query<WebFinArticleWarehouse>()
+                .FirstOrDefault(s =>
+                    !s.Disabled &&
+                    s.Article != null &&
+                    s.Warehouse != null &&
+                    s.Article.Oid == article.Oid &&
+                    s.Warehouse.Oid == warehouse.Oid);
+            if (stock != null)
+            {
+                stock.Quantity -= line.Quantity;
+            }
+            else
+            {
+                _ = new WebFinArticleWarehouse(uow)
+                {
+                    Oid = Guid.NewGuid(),
+                    Article = article,
+                    Warehouse = warehouse,
+                    Quantity = -line.Quantity,
+                    Disabled = false
+                };
             }
 
-            return SaleResult.Fail(ex.Message);
+            article.Accounting -= line.Quantity;
         }
+
+        // UnitOfWork commits in one DB transaction; OptimisticLockField catches concurrent stock edits.
+        uow.CommitChanges();
+
+        string receiptText = BuildReceiptText(
+            docNumber,
+            now,
+            warehouse.Designation,
+            quote.Lines,
+            quote.Total,
+            payMethod?.Designation ?? quote.PaymentToken);
+        return new SaleResult(true, "Sale completed.", master.Oid, docNumber, quote.Total, receiptText, null);
     }
 
     private static WebFinConfigurationPaymentMethod? ResolvePaymentMethod(Session session, string paymentToken)
@@ -232,7 +294,7 @@ public sealed class SaleAppService : ISaleAppService
         string docNumber,
         DateTime when,
         string warehouse,
-        IReadOnlyList<SaleReceiptLine> lines,
+        IReadOnlyList<SaleQuoteLine> lines,
         decimal total,
         string payment)
     {
@@ -242,9 +304,9 @@ public sealed class SaleAppService : ISaleAppService
         sb.AppendLine(when.ToString("yyyy-MM-dd HH:mm"));
         sb.AppendLine(docNumber);
         sb.AppendLine("----------------");
-        foreach (SaleReceiptLine line in lines)
+        foreach (SaleQuoteLine line in lines)
         {
-            sb.AppendLine($"{line.Designation}");
+            sb.AppendLine(line.Designation);
             sb.AppendLine($"  {line.Quantity:0.###} x {line.Price:0.00} = {line.Total:0.00}");
         }
 
@@ -264,7 +326,6 @@ public sealed class SaleLineRequest
 {
     public Guid ArticleOid { get; set; }
     public decimal Quantity { get; set; }
-    public decimal UnitPrice { get; set; }
 }
 
 public sealed class SaleRequest
@@ -274,7 +335,23 @@ public sealed class SaleRequest
     public List<SaleLineRequest> Lines { get; set; } = new();
 }
 
-public sealed record SaleReceiptLine(string Code, string Designation, decimal Quantity, decimal Price, decimal Total);
+public sealed record SaleQuoteLine(Guid ArticleOid, string Code, string Designation, decimal Quantity, decimal Price, decimal Total);
+
+public sealed record SaleQuote(
+    bool Ok,
+    string Message,
+    Guid WarehouseOid,
+    string WarehouseCode,
+    string WarehouseName,
+    string PaymentToken,
+    IReadOnlyList<SaleQuoteLine> Lines,
+    decimal Total)
+{
+    public bool IsCard => PaymentToken is "CARD" or "DEBIT" or "CREDIT" or "КАРТА";
+
+    public static SaleQuote Fail(string message) =>
+        new(false, message, Guid.Empty, string.Empty, string.Empty, string.Empty, Array.Empty<SaleQuoteLine>(), 0m);
+}
 
 public sealed record SaleResult(
     bool Ok,

@@ -7,33 +7,28 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace MarketPos.BackOffice.Services;
 
+/// <summary>Validates the owner JWT issued by License.Api (cabinet handoff).</summary>
 public sealed class OwnerTokenValidator
 {
     private readonly OwnerAuthClientOptions _options;
+    private readonly ILogger<OwnerTokenValidator> _logger;
 
-    public OwnerTokenValidator(IOptions<OwnerAuthClientOptions> options)
+    public OwnerTokenValidator(IOptions<OwnerAuthClientOptions> options, ILogger<OwnerTokenValidator> logger)
     {
         _options = options.Value;
+        _logger = logger;
     }
 
-    public bool TryValidate(string token, out Guid ownerId, out string? email, out string? displayName)
+    public bool TryValidate(string? token, out OwnerTokenInfo info)
     {
-        ownerId = Guid.Empty;
-        email = null;
-        displayName = null;
-        if (string.IsNullOrWhiteSpace(token))
+        info = default;
+        if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(_options.JwtSigningKey))
         {
             return false;
         }
 
         try
         {
-            string key = _options.JwtSigningKey;
-            if (string.IsNullOrWhiteSpace(key) || key.Length < 32)
-            {
-                key = "CHANGE-ME-OWNER-JWT-KEY-32CHARS-MIN";
-            }
-
             TokenValidationParameters parameters = new()
             {
                 ValidateIssuer = true,
@@ -41,26 +36,32 @@ public sealed class OwnerTokenValidator
                 ValidateAudience = true,
                 ValidAudience = _options.JwtAudience,
                 ValidateIssuerSigningKey = true,
-                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)),
+                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_options.JwtSigningKey)),
+                ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 },
                 ValidateLifetime = true,
                 ClockSkew = TimeSpan.FromMinutes(2)
             };
 
             ClaimsPrincipal principal = new JwtSecurityTokenHandler()
-                .ValidateToken(token, parameters, out _);
-            string? id = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (!Guid.TryParse(id, out ownerId))
+                .ValidateToken(token, parameters, out SecurityToken validated);
+            if (!Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out Guid ownerId))
             {
                 return false;
             }
 
-            email = principal.FindFirstValue(ClaimTypes.Email);
-            displayName = principal.FindFirstValue(ClaimTypes.Name);
+            info = new OwnerTokenInfo(
+                ownerId,
+                principal.FindFirstValue(ClaimTypes.Email),
+                principal.FindFirstValue(ClaimTypes.Name),
+                new DateTimeOffset(DateTime.SpecifyKind(validated.ValidTo, DateTimeKind.Utc)));
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            _logger.LogInformation("Owner token rejected: {Reason}", ex.Message);
             return false;
         }
     }
 }
+
+public readonly record struct OwnerTokenInfo(Guid OwnerId, string? Email, string? DisplayName, DateTimeOffset ExpiresUtc);

@@ -1,21 +1,20 @@
 @page "/"
+@attribute [AllowAnonymous]
 @inject NavigationManager Nav
 
 @code {
     protected override void OnInitialized()
     {
-        string relative = Nav.ToBaseRelativePath(Nav.Uri);
-        string query = string.Empty;
-        int q = relative.IndexOf('?');
-        if (q >= 0)
+        // Old links "/?token=..." go through the handoff endpoint, which sets the cookie and drops the token.
+        Uri uri = Nav.ToAbsoluteUri(Nav.Uri);
+        string? token = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query)
+            .TryGetValue("token", out var values) ? values.FirstOrDefault() : null;
+        if (!string.IsNullOrWhiteSpace(token))
         {
-            query = relative[q..];
-        }
-        else if (Uri.TryCreate(Nav.Uri, UriKind.Absolute, out Uri? abs) && !string.IsNullOrEmpty(abs.Query))
-        {
-            query = abs.Query;
+            Nav.NavigateTo($"/office/auth/handoff?token={Uri.EscapeDataString(token)}&returnUrl=%2Foffice", forceLoad: true);
+            return;
         }
 
-        Nav.NavigateTo("/office" + query, replace: true);
+        Nav.NavigateTo("/office", replace: true);
     }
 }

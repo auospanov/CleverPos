@@ -1,15 +1,27 @@
 @page "/office/agent"
 @rendermode InteractiveServer
 @using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.Agents
+@implements IDisposable
 @inject LocalAgentClient AgentClient
+@inject AgentRegistry Registry
+@inject AgentTokenService Tokens
+@inject ICompanyTenantContext Tenant
+@inject NavigationManager Nav
 
 <PageTitle>Local Agent — MarketPos</PageTitle>
 
 <h1>Local Agent</h1>
 <p class="text-muted">
-    Bridge to till hardware. Run <code>MarketPos.LocalAgent</code> on the POS PC
-    (<code>@AgentClient.BaseUrl</code>).
+    Мост к оборудованию кассы. <code>MarketPos.LocalAgent</code> на кассовом ПК сам подключается к серверу
+    по SignalR (<code>@HubUrl</code>) — входящие порты в магазине открывать не нужно.
 </p>
+
+@if (!Tenant.IsSelected)
+{
+    <div class="alert alert-warning">Сначала выберите компанию на странице <a href="/office/company">Company</a>.</div>
+    return;
+}
 
 @if (!string.IsNullOrEmpty(_error))
 {
@@ -20,24 +32,41 @@
     <div class="alert alert-success">@_status</div>
 }
 
-<div class="mb-3">
-    <button class="btn btn-primary" @onclick="RefreshHealth" disabled="@_busy">Check health</button>
-    <button class="btn btn-outline-secondary ms-2" @onclick="LoadPrinters" disabled="@_busy">List printers</button>
+<div class="card mb-3">
+    <div class="card-body">
+        <h5 class="card-title">Подключённые кассы (@AgentClient.OnlineAgents.Count)</h5>
+        @if (AgentClient.OnlineAgents.Count == 0)
+        {
+            <p class="text-muted mb-0">Нет агентов онлайн для «@Tenant.CompanyName».</p>
+        }
+        else
+        {
+            <select class="form-select mb-2" style="max-width:480px" @bind="SelectedDeviceText">
+                @foreach (AgentConnectionInfo a in AgentClient.OnlineAgents)
+                {
+                    <option value="@a.DeviceId">@a.DeviceName — @(a.Hello?.Machine ?? "?") (с @a.ConnectedUtc.ToLocalTime().ToString("HH:mm"))</option>
+                }
+            </select>
+            <button class="btn btn-primary" @onclick="RefreshHealth" disabled="@_busy">Health</button>
+            <button class="btn btn-outline-secondary ms-2" @onclick="LoadPrinters" disabled="@_busy">Принтеры</button>
+            <button class="btn btn-outline-secondary ms-2" @onclick="PingTerminal" disabled="@_busy">Пинг терминала</button>
+        }
+    </div>
 </div>
 
 @if (_health != null)
 {
     <div class="card mb-3" style="max-width: 520px;">
         <div class="card-body">
-            <div><strong>@_health.Status</strong> · @_health.Service</div>
-            <div class="text-muted">@_health.Machine · @_health.Utc</div>
+            <div><strong>@_health.Status</strong> · @_health.Machine</div>
+            <div class="text-muted">Принтер: @(_health.Printer ?? "—") · Терминал: @(_health.Terminal ?? "—") · ОФД: @_health.Fiscal</div>
         </div>
     </div>
 }
 
 @if (_printers.Count > 0)
 {
-    <h3>Printers</h3>
+    <h3>Принтеры</h3>
     <div class="mb-2" style="max-width: 480px;">
         <select class="form-select" @bind="_selectedPrinter">
             @foreach (string p in _printers)
@@ -47,27 +76,29 @@
         </select>
     </div>
     <button class="btn btn-outline-primary mb-4" @onclick="TestPrint" disabled="@(_busy || string.IsNullOrEmpty(_selectedPrinter))">
-        Send test print
+        Тестовая печать
     </button>
 }
 
-<div class="card" style="max-width: 520px;">
+@if (_ping != null)
+{
+    <div class="mb-3 @(_ping.Ok ? "text-success" : "text-danger")">
+        Терминал @_ping.Host:@_ping.Port — @(_ping.Ok ? "OK" : "Fail"): @_ping.Message
+    </div>
+}
+
+<div class="card" style="max-width: 640px;">
     <div class="card-body">
-        <h5 class="card-title">Terminal TCP ping</h5>
-        <div class="row g-2">
-            <div class="col-8">
-                <input class="form-control" @bind="_termHost" placeholder="192.168.1.50" />
-            </div>
-            <div class="col-4">
-                <input class="form-control" type="number" @bind="_termPort" />
-            </div>
+        <h5 class="card-title">Подключить новую кассу</h5>
+        <p class="text-muted">Создайте токен и пропишите его в <code>appsettings.json</code> агента на кассовом ПК.</p>
+        <div class="input-group mb-2" style="max-width: 420px;">
+            <input class="form-control" @bind="_newDeviceName" placeholder="Касса 1" maxlength="60" />
+            <button class="btn btn-outline-primary" @onclick="IssueToken" disabled="@_busy">Создать токен</button>
         </div>
-        <button class="btn btn-outline-primary mt-2" @onclick="PingTerminal" disabled="@_busy">Ping</button>
-        @if (_ping != null)
+        @if (!string.IsNullOrEmpty(_issuedConfig))
         {
-            <div class="mt-2 @(_ping.Ok ? "text-success" : "text-danger")">
-                @(_ping.Ok ? "OK" : "Fail") — @_ping.Message
-            </div>
+            <p class="mb-1">Секция для <code>MarketPos.LocalAgent/appsettings.json</code> (токен показывается один раз):</p>
+            <pre class="bg-light p-2 border" style="white-space:pre-wrap;word-break:break-all">@_issuedConfig</pre>
         }
     </div>
 </div>
@@ -76,50 +107,47 @@
     private bool _busy;
     private string? _error;
     private string? _status;
-    private LocalAgentHealth? _health;
+    private AgentHealth? _health;
     private List<string> _printers = new();
     private string _selectedPrinter = string.Empty;
-    private string _termHost = "127.0.0.1";
-    private int _termPort = 8080;
     private TerminalPingResult? _ping;
+    private string _newDeviceName = "Касса 1";
+    private string? _issuedConfig;
 
-    private async Task RefreshHealth()
+    private string HubUrl => Nav.ToAbsoluteUri(AgentHub.Path).ToString();
+
+    private string SelectedDeviceText
+    {
+        get => AgentClient.Current?.DeviceId.ToString() ?? string.Empty;
+        set
+        {
+            AgentClient.SelectedDeviceId = Guid.TryParse(value, out Guid id) ? id : null;
+            _health = null;
+            _printers.Clear();
+            _ping = null;
+        }
+    }
+
+    protected override void OnInitialized() => Registry.Changed += OnRegistryChanged;
+
+    public void Dispose() => Registry.Changed -= OnRegistryChanged;
+
+    private void OnRegistryChanged(Guid licenseId)
+    {
+        if (licenseId == Tenant.LicenseId)
+        {
+            _ = InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RunAsync(Func<Task> action)
     {
         _error = null;
         _status = null;
         _busy = true;
         try
         {
-            _health = await AgentClient.GetHealthAsync(CancellationToken.None);
-            if (_health == null)
-            {
-                _error = $"Agent not reachable at {AgentClient.BaseUrl}";
-            }
-            else
-            {
-                _status = "Agent online.";
-            }
-        }
-        catch (Exception ex)
-        {
-            _health = null;
-            _error = ex.Message;
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
-
-    private async Task LoadPrinters()
-    {
-        _error = null;
-        _busy = true;
-        try
-        {
-            _printers = (await AgentClient.GetPrintersAsync(CancellationToken.None)).ToList();
-            _selectedPrinter = _printers.FirstOrDefault() ?? string.Empty;
-            _status = $"{_printers.Count} printer(s).";
+            await action();
         }
         catch (Exception ex)
         {
@@ -131,51 +159,65 @@
         }
     }
 
-    private async Task TestPrint()
+    private Task RefreshHealth() => RunAsync(async () =>
     {
-        _error = null;
-        _busy = true;
-        try
+        _health = await AgentClient.GetHealthAsync(CancellationToken.None);
+        if (_health == null)
         {
-            (bool ok, string message) = await AgentClient.PrintTextAsync(
-                _selectedPrinter,
-                $"MarketPos BackOffice test\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}\n",
-                CancellationToken.None);
-            if (ok)
-            {
-                _status = "Print job sent.";
-            }
-            else
-            {
-                _error = message;
-            }
+            _error = "Агент не ответил.";
         }
-        catch (Exception ex)
-        {
-            _error = ex.Message;
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
+    });
 
-    private async Task PingTerminal()
+    private Task LoadPrinters() => RunAsync(async () =>
+    {
+        _printers = (await AgentClient.GetPrintersAsync(CancellationToken.None)).ToList();
+        _selectedPrinter = _printers.FirstOrDefault() ?? string.Empty;
+        _status = $"{_printers.Count} принтер(ов).";
+    });
+
+    private Task TestPrint() => RunAsync(async () =>
+    {
+        PrintResult r = await AgentClient.PrintTextAsync(
+            _selectedPrinter,
+            $"MarketPos test\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}\n",
+            CancellationToken.None);
+        if (r.Ok)
+        {
+            _status = $"Отправлено на {r.Printer}.";
+        }
+        else
+        {
+            _error = r.Message;
+        }
+    });
+
+    private Task PingTerminal() => RunAsync(async () =>
+    {
+        _ping = await AgentClient.PingTerminalAsync(CancellationToken.None);
+    });
+
+    private void IssueToken()
     {
         _error = null;
-        _busy = true;
+        string name = (_newDeviceName ?? string.Empty).Trim();
+        if (name.Length == 0 || Tenant.LicenseId is not Guid licenseId)
+        {
+            _error = "Укажите название кассы.";
+            return;
+        }
+
         try
         {
-            _ping = await AgentClient.PingTerminalAsync(_termHost, _termPort, CancellationToken.None);
+            string token = Tokens.Issue(licenseId, Guid.NewGuid(), name);
+            _issuedConfig =
+                "\"Server\": {\n" +
+                $"  \"HubUrl\": \"{HubUrl}\",\n" +
+                $"  \"Token\": \"{token}\"\n" +
+                "}";
         }
         catch (Exception ex)
         {
-            _ping = null;
             _error = ex.Message;
-        }
-        finally
-        {
-            _busy = false;
         }
     }
 }

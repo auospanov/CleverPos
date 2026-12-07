@@ -15,19 +15,29 @@ dotnet run --project MarketPos.BackOffice
 
 Open http://localhost:5270/office and http://localhost:5270/pos.
 
-1. Set `BackOffice:DevTenant:ConnectionString` **or** sign in via cabinet token (`?token=`).
-2. Optional LocalAgent on the till: `dotnet run --project MarketPos.LocalAgent` (`http://127.0.0.1:5179`).
+1. Development turns on `BackOffice:EnableDevTools` (demo login, demo company, provisioning UI).
+   Keep the dev DB connection string out of git:
+   `dotnet user-secrets set "BackOffice:DevTenant:ConnectionString" "XpoProvider=MySql;..." --project MarketPos.BackOffice`
+2. Open `/office` → «Demo вход» (dev tools) or sign in through the cabinet.
+3. LocalAgent: Office → Local Agent → «Создать токен», put `Server:HubUrl` / `Server:Token`
+   into the agent's `appsettings.json`, run `dotnet run --project MarketPos.LocalAgent`.
 
 ## Auth
 
-Cabinet (`License.Api` `/cabinet`) issues owner JWT. Links:
+- Cabinet (`License.Api` `/cabinet`) POSTs the owner JWT to `/office/auth/handoff`; the web app
+  validates it and keeps it in an encrypted cookie (`marketpos.auth`). Old `?token=` links still work
+  and are redirected without the token.
+- Every page except `/` and `/Error` requires that cookie.
+- Company list: `GET /api/backoffice/tenants` (Bearer). Connection string via `…/connection-for-owner` (server-side only).
+- `OwnerAuth:JwtSigningKey` must match License.Api. Outside Development the app refuses to start
+  with empty / placeholder `OwnerAuth:JwtSigningKey`, `AgentAuth:SigningKey`, `BackOffice:AdminApiKey`.
 
-- `/office?token=…`
-- `/pos?token=…`
+## LocalAgent (SignalR)
 
-Company list uses `GET /api/backoffice/tenants` (Bearer). Connection string via `…/connection-for-owner` (server-side only).
-
-`OwnerAuth:JwtSigningKey` must match License.Api.
+The till's agent connects **outbound** to `/office/hubs/agent` with an agent JWT (`AgentAuth:SigningKey`,
+claims: license, device). The server calls it with client results: print, terminal charge/cancel, fiscal.
+Agents are tracked in memory — one web instance only (add a backplane before scaling out).
+Rotating `AgentAuth:SigningKey` revokes all agent tokens.
 
 ## Deploy
 

@@ -28,9 +28,18 @@
     <section class="block">
         <h2>Веб-приложения</h2>
         <p class="sub">Офис (номенклатура, склад) и касса (продажи). Нужна привязанная лицензия с POS БД.</p>
+        @* Token goes in the POST body, not the URL (no leaks to nginx logs / history). *@
         <div class="row">
-            <a class="btn" href="/office?token=@Model.AccessToken">Офис</a>
-            <a class="btn" href="/pos?token=@Model.AccessToken" style="margin-left:.5rem">Касса</a>
+            <form method="post" action="/office/auth/handoff" style="display:inline">
+                <input type="hidden" name="token" value="@Model.AccessToken" />
+                <input type="hidden" name="returnUrl" value="/office" />
+                <button class="btn" type="submit">Офис</button>
+            </form>
+            <form method="post" action="/office/auth/handoff" style="display:inline;margin-left:.5rem">
+                <input type="hidden" name="token" value="@Model.AccessToken" />
+                <input type="hidden" name="returnUrl" value="/pos" />
+                <button class="btn" type="submit">Касса</button>
+            </form>
         </div>
     </section>
 

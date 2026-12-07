@@ -29,7 +29,9 @@ public sealed class XpoDataLayerCache
                 typeof(Xpo.WebFinDocumentFinanceMaster),
                 typeof(Xpo.WebFinDocumentFinanceDetail),
                 typeof(Xpo.WebSysUserDetail),
-                typeof(Xpo.WebCfgPreferenceParameter));
+                typeof(Xpo.WebCfgPreferenceParameter),
+                typeof(Xpo.WebFinConfigurationPaymentMethod),
+                typeof(Xpo.WebCfgConfigurationCurrency));
 
             // Never auto-create/alter POS schema from web — thick client owns migrations/seed.
             IDataStore store = XpoDefault.GetConnectionProvider(cs, AutoCreateOption.SchemaAlreadyExists);

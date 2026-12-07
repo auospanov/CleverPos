@@ -1,0 +1,360 @@
+using System.Drawing.Printing;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using MarketPos.LocalAgent.Hub;
+using MarketPos.LocalAgent.Printing;
+using Microsoft.Extensions.Options;
+
+namespace MarketPos.LocalAgent;
+
+/// <summary>Hardware operations shared by the SignalR client and the localhost diagnostics API.</summary>
+internal sealed class AgentOperations
+{
+    private readonly LocalAgentOptions _opts;
+    private readonly IHttpClientFactory _httpFactory;
+    private readonly IHostEnvironment _env;
+    private readonly ILogger<AgentOperations> _logger;
+
+    // One card operation at a time: a terminal cannot serve two charges.
+    private readonly SemaphoreSlim _terminalLock = new(1, 1);
+
+    public AgentOperations(
+        IOptions<LocalAgentOptions> options,
+        IHttpClientFactory httpFactory,
+        IHostEnvironment env,
+        ILogger<AgentOperations> logger)
+    {
+        _opts = options.Value;
+        _httpFactory = httpFactory;
+        _env = env;
+        _logger = logger;
+    }
+
+    public AgentHello Hello() => new(
+        Environment.MachineName,
+        typeof(AgentOperations).Assembly.GetName().Version?.ToString() ?? "0",
+        _opts.DefaultPrinter,
+        TerminalEndpoint,
+        _opts.Webkassa.Enabled);
+
+    public AgentHealth Health() => new(
+        "ok",
+        Environment.MachineName,
+        DateTime.UtcNow,
+        string.IsNullOrWhiteSpace(_opts.DefaultPrinter) ? null : _opts.DefaultPrinter,
+        TerminalEndpoint,
+        _opts.Webkassa.Enabled ? "webkassa" : "disabled");
+
+    public AgentPrinters Printers()
+    {
+        List<string> names = new();
+        foreach (string name in PrinterSettings.InstalledPrinters)
+        {
+            names.Add(name);
+        }
+
+        return new AgentPrinters(names, _opts.DefaultPrinter);
+    }
+
+    public PrintResult PrintText(PrintTextRequest body)
+    {
+        string printer = string.IsNullOrWhiteSpace(body.PrinterName) ? _opts.DefaultPrinter : body.PrinterName.Trim();
+        if (string.IsNullOrWhiteSpace(printer))
+        {
+            foreach (string name in PrinterSettings.InstalledPrinters)
+            {
+                printer = name;
+                break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(printer))
+        {
+            return new PrintResult(false, "No printer configured or installed.", null);
+        }
+
+        string text = string.IsNullOrEmpty(body.Text)
+            ? $"MarketPos LocalAgent test\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}\n\n"
+            : body.Text;
+
+        bool ok = RawPrinterHelper.SendAscii(printer, text + "\n\n\n");
+        return ok
+            ? new PrintResult(true, "sent", printer)
+            : new PrintResult(false, $"Failed to send to printer '{printer}'.", printer);
+    }
+
+    /// <summary>TCP check of the configured terminal only (no arbitrary hosts — not a port scanner).</summary>
+    public async Task<TerminalPingResult> PingTerminalAsync(CancellationToken ct)
+    {
+        string host = _opts.TerminalHost;
+        int port = _opts.TerminalPort;
+        if (string.IsNullOrWhiteSpace(host) || port <= 0)
+        {
+            return new TerminalPingResult(false, host, port, "Terminal host/port not configured.");
+        }
+
+        try
+        {
+            using TcpClient client = new();
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            linked.CancelAfter(TimeSpan.FromSeconds(3));
+            await client.ConnectAsync(host, port, linked.Token).ConfigureAwait(false);
+            return new TerminalPingResult(true, host, port, "TCP connect ok");
+        }
+        catch (Exception ex)
+        {
+            return new TerminalPingResult(false, host, port, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// MVP line protocol: sends <c>CHARGE|amount|currency|reference</c>, expects <c>OK|rrn</c>.
+    /// Anything else (including no answer) is a decline. Replace with the bank's protocol.
+    /// </summary>
+    public async Task<TerminalChargeResult> ChargeAsync(TerminalChargeRequest body, CancellationToken ct)
+    {
+        if (body.Amount <= 0)
+        {
+            return new TerminalChargeResult(false, "Amount must be > 0.", null, body.Amount, false);
+        }
+
+        string currency = string.IsNullOrWhiteSpace(body.Currency) ? "KZT" : body.Currency;
+        await _terminalLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            string response = await SendTerminalLineAsync(
+                    $"CHARGE|{body.Amount.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}|{currency}|{body.Reference}",
+                    ct)
+                .ConfigureAwait(false);
+            if (TryParseOk(response, out string? rrn))
+            {
+                return new TerminalChargeResult(true, "approved", rrn, body.Amount, false);
+            }
+
+            return new TerminalChargeResult(false, string.IsNullOrWhiteSpace(response) ? "Нет ответа терминала" : response, null, body.Amount, false);
+        }
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException or IOException)
+        {
+            if (_opts.SimulateTerminalSuccess && _env.IsDevelopment())
+            {
+                _logger.LogWarning("Terminal unreachable, SIMULATED approval (Development only): {Error}", ex.Message);
+                return new TerminalChargeResult(true, "SIMULATED (dev): " + ex.Message, $"SIM-{DateTime.UtcNow:yyyyMMddHHmmss}", body.Amount, true);
+            }
+
+            return new TerminalChargeResult(false, ex.Message, null, body.Amount, false);
+        }
+        finally
+        {
+            _terminalLock.Release();
+        }
+    }
+
+    /// <summary>Reversal of an approved charge (sale failed to save on the server).</summary>
+    public async Task<TerminalCancelResult> CancelAsync(TerminalCancelRequest body, CancellationToken ct)
+    {
+        if (body.Rrn.StartsWith("SIM-", StringComparison.Ordinal))
+        {
+            return new TerminalCancelResult(true, "simulated charge — nothing to cancel");
+        }
+
+        await _terminalLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            string response = await SendTerminalLineAsync(
+                    $"CANCEL|{body.Rrn}|{body.Amount.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}|{body.Currency}",
+                    ct)
+                .ConfigureAwait(false);
+            return TryParseOk(response, out _)
+                ? new TerminalCancelResult(true, "cancelled")
+                : new TerminalCancelResult(false, string.IsNullOrWhiteSpace(response) ? "Нет ответа терминала" : response);
+        }
+        catch (Exception ex)
+        {
+            return new TerminalCancelResult(false, ex.Message);
+        }
+        finally
+        {
+            _terminalLock.Release();
+        }
+    }
+
+    public async Task<FiscalResult> FiscalAsync(FiscalRequest body, bool isReturn, CancellationToken ct)
+    {
+        WebkassaOptions wk = _opts.Webkassa;
+        if (!wk.Enabled)
+        {
+            // No fake fiscal numbers: the caller must see the receipt was NOT registered.
+            return new FiscalResult(true, true, "ОФД отключён в настройках агента — чек не фискализирован.", null, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(wk.ApiUrl) || string.IsNullOrWhiteSpace(wk.Login) ||
+            string.IsNullOrWhiteSpace(wk.Password) || string.IsNullOrWhiteSpace(wk.CashboxUniqueNumber))
+        {
+            return new FiscalResult(false, false, "Webkassa credentials not configured.", null, null);
+        }
+
+        if (body.Lines == null || body.Lines.Count == 0)
+        {
+            return new FiscalResult(false, false, "Receipt has no lines.", null, null);
+        }
+
+        try
+        {
+            HttpClient client = _httpFactory.CreateClient("webkassa");
+            client.Timeout = TimeSpan.FromSeconds(30);
+            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            string baseUrl = wk.ApiUrl.TrimEnd('/');
+
+            string authBody = await PostJsonAsync(client, baseUrl + "/api/Authorize", new { Login = wk.Login, Password = wk.Password }, ct)
+                .ConfigureAwait(false);
+            string? token = ReadData(authBody, "Token");
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                return new FiscalResult(false, false, "Webkassa auth failed: " + Trim(authBody), null, null);
+            }
+
+            // Webkassa OperationType: 2 = продажа, 3 = возврат продажи. PaymentType: 0 = наличные, 1 = карта.
+            int paymentType = string.Equals(body.PaymentType, "card", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            var check = new
+            {
+                Token = token,
+                CashboxUniqueNumber = wk.CashboxUniqueNumber,
+                OperationType = isReturn ? 3 : 2,
+                ExternalCheckNumber = body.DocumentNumber,
+                Positions = body.Lines.Select(l => new
+                {
+                    Count = l.Quantity,
+                    Price = l.Price,
+                    Tax = l.VatPercent > 0 ? Math.Round(l.Total * l.VatPercent / (100m + l.VatPercent), 2) : 0m,
+                    TaxType = l.VatPercent > 0 ? 100 : 0,
+                    TaxPercent = l.VatPercent,
+                    PositionName = string.IsNullOrWhiteSpace(l.Name) ? "Товар" : l.Name,
+                    UnitCode = 796
+                }).ToArray(),
+                Payments = new[] { new { Sum = body.Total, PaymentType = paymentType } },
+                Change = 0m,
+                RoundType = 2
+            };
+
+            string checkBody = await PostJsonAsync(client, baseUrl + "/api/Check", check, ct).ConfigureAwait(false);
+            string? checkNumber = ReadData(checkBody, "CheckNumber");
+            if (string.IsNullOrWhiteSpace(checkNumber))
+            {
+                return new FiscalResult(false, false, "Webkassa check failed: " + Trim(checkBody), null, null);
+            }
+
+            return new FiscalResult(true, false, "webkassa ok", checkNumber, ReadData(checkBody, "TicketUrl"));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Webkassa call failed");
+            return new FiscalResult(false, false, ex.Message, null, null);
+        }
+    }
+
+    private string? TerminalEndpoint =>
+        string.IsNullOrWhiteSpace(_opts.TerminalHost) ? null : $"{_opts.TerminalHost}:{_opts.TerminalPort}";
+
+    private async Task<string> SendTerminalLineAsync(string line, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(_opts.TerminalHost) || _opts.TerminalPort <= 0)
+        {
+            throw new IOException("Terminal host/port not configured.");
+        }
+
+        using TcpClient client = new();
+        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linked.CancelAfter(TimeSpan.FromSeconds(_opts.TerminalTimeoutSeconds <= 0 ? 90 : _opts.TerminalTimeoutSeconds));
+        await client.ConnectAsync(_opts.TerminalHost, _opts.TerminalPort, linked.Token).ConfigureAwait(false);
+        await using NetworkStream stream = client.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(line + "\n"), linked.Token).ConfigureAwait(false);
+
+        byte[] buf = new byte[512];
+        int read = await stream.ReadAsync(buf.AsMemory(0, buf.Length), linked.Token).ConfigureAwait(false);
+        return read > 0 ? Encoding.ASCII.GetString(buf, 0, read).Trim() : string.Empty;
+    }
+
+    private static bool TryParseOk(string response, out string? rrn)
+    {
+        rrn = null;
+        if (!response.StartsWith("OK", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string[] parts = response.Split('|');
+        rrn = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1])
+            ? parts[1].Trim()
+            : $"LA-{DateTime.UtcNow:yyyyMMddHHmmss}";
+        return true;
+    }
+
+    private static async Task<string> PostJsonAsync(HttpClient client, string url, object payload, CancellationToken ct)
+    {
+        using StringContent content = new(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        using HttpResponseMessage res = await client.PostAsync(url, content, ct).ConfigureAwait(false);
+        return await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Webkassa wraps results as { "Data": { ... }, "Errors": [...] }.</summary>
+    private static string? ReadData(string json, string property)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("Data", out JsonElement data) &&
+                data.ValueKind == JsonValueKind.Object &&
+                data.TryGetProperty(property, out JsonElement value))
+            {
+                return value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString();
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return null;
+    }
+
+    private static string Trim(string s) => s.Length > 300 ? s[..300] : s;
+}
+
+internal sealed class LocalAgentOptions
+{
+    public const string SectionName = "LocalAgent";
+
+    /// <summary>Diagnostics API; loopback only.</summary>
+    public string ListenUrl { get; set; } = "http://127.0.0.1:5179";
+
+    public string DefaultPrinter { get; set; } = string.Empty;
+    public string TerminalHost { get; set; } = "127.0.0.1";
+    public int TerminalPort { get; set; } = 8080;
+    public int TerminalTimeoutSeconds { get; set; } = 90;
+
+    /// <summary>Approve card payments when the terminal is unreachable. Honored only in Development.</summary>
+    public bool SimulateTerminalSuccess { get; set; }
+
+    public WebkassaOptions Webkassa { get; set; } = new();
+}
+
+internal sealed class WebkassaOptions
+{
+    public bool Enabled { get; set; }
+    public string ApiUrl { get; set; } = "https://devwkassa.webkassa.kz";
+    public string Login { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
+    public string CashboxUniqueNumber { get; set; } = string.Empty;
+}
+
+internal sealed class AgentServerOptions
+{
+    public const string SectionName = "Server";
+
+    /// <summary>e.g. https://api.dominium.kz/office/hubs/agent</summary>
+    public string HubUrl { get; set; } = string.Empty;
+
+    /// <summary>Agent token from Office → Local Agent → «Создать токен».</summary>
+    public string Token { get; set; } = string.Empty;
+}

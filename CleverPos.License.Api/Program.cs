@@ -99,6 +99,31 @@ builder.Services.AddHealthChecks();
 
 WebApplication app = builder.Build();
 
+// Refuse to run in production with placeholder secrets (admin login + owner JWT forgery).
+if (!app.Environment.IsDevelopment())
+{
+    static bool Weak(string? v, int min) =>
+        string.IsNullOrWhiteSpace(v) || v.Trim().Length < min ||
+        v.Contains("change-me", StringComparison.OrdinalIgnoreCase) ||
+        v.Contains("dev-admin-key", StringComparison.OrdinalIgnoreCase);
+
+    List<string> weak = new();
+    if (Weak(app.Configuration["AdminApiKey"], 16))
+    {
+        weak.Add("AdminApiKey");
+    }
+
+    if (Weak(app.Configuration["OwnerAuth:JwtSigningKey"], 32))
+    {
+        weak.Add("OwnerAuth:JwtSigningKey");
+    }
+
+    if (weak.Count > 0)
+    {
+        throw new InvalidOperationException("Weak or missing secrets: " + string.Join(", ", weak) + ". Set them in .env.");
+    }
+}
+
 using (IServiceScope scope = app.Services.CreateScope())
 {
     LicenseDbContext db = scope.ServiceProvider.GetRequiredService<LicenseDbContext>();

@@ -7,12 +7,21 @@ public class BackOfficeOptions
     /// <summary>License.Api base URL for resolving company POS connections.</summary>
     public string LicenseApiBaseUrl { get; set; } = "http://localhost:5280";
 
-    public string AdminApiKey { get; set; } = "change-me-admin-key";
+    public string AdminApiKey { get; set; } = string.Empty;
 
-    /// <summary>MarketPos.LocalAgent on the till PC (printers / terminal LAN).</summary>
-    public string LocalAgentBaseUrl { get; set; } = "http://127.0.0.1:5179";
+    /// <summary>
+    /// Demo company, demo seed, provisioning and admin-key lookup in the UI.
+    /// Off by default; never enable on a public server.
+    /// </summary>
+    public bool EnableDevTools { get; set; }
 
-    /// <summary>Local/dev company used until owner login is wired.</summary>
+    /// <summary>Time zone for document dates (container clock is UTC).</summary>
+    public string TimeZoneId { get; set; } = "Asia/Almaty";
+
+    /// <summary>Folder for ASP.NET data-protection keys so login cookies survive restarts.</summary>
+    public string? DataProtectionKeysPath { get; set; }
+
+    /// <summary>Local/dev company, used only when <see cref="EnableDevTools"/> is on.</summary>
     public DevTenantOptions? DevTenant { get; set; }
 }
 
@@ -24,8 +33,19 @@ public class DevTenantOptions
 
     /// <summary>
     /// XPO connection string to the company POS database (same schema as thick client).
-    /// Example MySQL: XpoProvider=MySql;server=127.0.0.1;user id=root;password=...;database=marketpos_dev;CharSet=utf8;SslMode=none
+    /// Example MySQL: XpoProvider=MySql;server=127.0.0.1;user id=...;password=...;database=marketpos_dev;CharSet=utf8;SslMode=none
     /// Example SQLite: XpoProvider=SQLite;Data Source=C:\Data\marketposdb.db
     /// </summary>
     public string ConnectionString { get; set; } = string.Empty;
+}
+
+/// <summary>Signing of LocalAgent tokens (SignalR hub authentication).</summary>
+public class AgentAuthOptions
+{
+    public const string SectionName = "AgentAuth";
+
+    public string Issuer { get; set; } = "marketpos-web";
+    public string Audience { get; set; } = "marketpos-agent";
+    public string SigningKey { get; set; } = string.Empty;
+    public int TokenLifetimeDays { get; set; } = 365;
 }
