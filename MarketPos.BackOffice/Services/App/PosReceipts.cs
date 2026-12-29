@@ -5,7 +5,7 @@ namespace MarketPos.BackOffice.Services.App;
 /// <summary>Builds what the agent prints and sends to the OFD for sales and returns.</summary>
 public static class PosReceipts
 {
-    public static ReceiptDocument ForSale(string company, SaleQuote quote, SaleResult result, string? rrn, FiscalResult? fiscal) => new(
+    public static ReceiptDocument ForSale(string company, SaleQuote quote, SaleResult result, string? rrn, FiscalResult? fiscal, string? cashier = null) => new(
         company,
         quote.WarehouseName,
         result.DocumentNumber ?? string.Empty,
@@ -18,9 +18,10 @@ public static class PosReceipts
         rrn,
         FiscalNumber(fiscal),
         FiscalNumber(fiscal) != null ? fiscal!.QrUrl : null,
-        FiscalNote(fiscal));
+        FiscalNote(fiscal),
+        cashier);
 
-    public static ReceiptDocument ForReturn(string company, ReturnQuote quote, ReturnResult result, string? rrn, FiscalResult? fiscal) => new(
+    public static ReceiptDocument ForReturn(string company, ReturnQuote quote, ReturnResult result, string? rrn, FiscalResult? fiscal, string? cashier = null) => new(
         company,
         null,
         result.DocumentNumber ?? string.Empty,
@@ -33,7 +34,8 @@ public static class PosReceipts
         rrn,
         FiscalNumber(fiscal),
         FiscalNumber(fiscal) != null ? fiscal!.QrUrl : null,
-        FiscalNote(fiscal));
+        FiscalNote(fiscal),
+        cashier);
 
     public static FiscalRequest FiscalForSale(SaleQuote quote, SaleResult result) => new(
         result.DocumentNumber ?? string.Empty,

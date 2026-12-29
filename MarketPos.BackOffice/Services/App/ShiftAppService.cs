@@ -18,12 +18,12 @@ public interface IShiftAppService
 
     ShiftState GetState(Guid terminalOid);
 
-    ShiftOpResult OpenShift(Guid terminalOid, decimal openingCash, string? note);
+    ShiftOpResult OpenShift(Guid terminalOid, decimal openingCash, string? note, PosActor actor);
 
-    ShiftOpResult CashMovement(Guid terminalOid, decimal amount, bool deposit, string? note);
+    ShiftOpResult CashMovement(Guid terminalOid, decimal amount, bool deposit, string? note, PosActor actor);
 
     /// <summary>Closes the shift with the cash the cashier counted; the result carries the Z report.</summary>
-    ShiftOpResult CloseShift(Guid terminalOid, decimal countedCash, string? note);
+    ShiftOpResult CloseShift(Guid terminalOid, decimal countedCash, string? note, PosActor actor);
 
     ShiftReport? BuildReport(Guid periodOid);
 
@@ -115,7 +115,7 @@ public sealed class ShiftAppService : IShiftAppService
             expected);
     }
 
-    public ShiftOpResult OpenShift(Guid terminalOid, decimal openingCash, string? note)
+    public ShiftOpResult OpenShift(Guid terminalOid, decimal openingCash, string? note, PosActor actor)
     {
         if (openingCash < 0 || openingCash > MaxCashAmount)
         {
@@ -125,6 +125,7 @@ public sealed class ShiftAppService : IShiftAppService
         return Retry("open shift", () =>
         {
             using UnitOfWork uow = new(_xpo.Session.DataLayer);
+            WebSysUserDetail user = PosOperatorGate.Require(uow, actor, PosPermissions.Shift);
             WebPosTerminal till = uow.GetObjectByKey<WebPosTerminal>(terminalOid)
                                   ?? throw new InvalidOperationException("Касса не найдена.");
             if (ShiftLedger.FindOpen(uow, terminalOid) != null)
@@ -150,7 +151,7 @@ public sealed class ShiftAppService : IShiftAppService
                 now);
 
             ShiftLedger.Add(uow, shift, ShiftLedger.EnsureType(uow, WebPosWorkSessionMovementType.CashDrawerOpen),
-                openingCash, NoteOr(note, "Открытие смены"), now, 1);
+                openingCash, NoteOr(note, "Открытие смены"), now, 1, user);
 
             // Two browsers opening the same till at once: the second commit fails on the terminal's lock field.
             till.UpdatedAt = now;
@@ -159,7 +160,7 @@ public sealed class ShiftAppService : IShiftAppService
         });
     }
 
-    public ShiftOpResult CashMovement(Guid terminalOid, decimal amount, bool deposit, string? note)
+    public ShiftOpResult CashMovement(Guid terminalOid, decimal amount, bool deposit, string? note, PosActor actor)
     {
         if (amount <= 0 || amount > MaxCashAmount)
         {
@@ -169,6 +170,7 @@ public sealed class ShiftAppService : IShiftAppService
         return Retry(deposit ? "cash in" : "cash out", () =>
         {
             using UnitOfWork uow = new(_xpo.Session.DataLayer);
+            WebSysUserDetail user = PosOperatorGate.Require(uow, actor, PosPermissions.Shift);
             DateTime now = _clock.Now;
             WebPosWorkSessionPeriod shift = ShiftLedger.FindOpen(uow, terminalOid)
                                             ?? throw new InvalidOperationException("Смена закрыта. Откройте смену.");
@@ -184,14 +186,14 @@ public sealed class ShiftAppService : IShiftAppService
 
             string token = deposit ? WebPosWorkSessionMovementType.CashDrawerIn : WebPosWorkSessionMovementType.CashDrawerOut;
             ShiftLedger.Add(uow, shift, ShiftLedger.EnsureType(uow, token), deposit ? amount : -amount,
-                NoteOr(note, deposit ? "Внесение" : "Изъятие"), now, 1);
+                NoteOr(note, deposit ? "Внесение" : "Изъятие"), now, 1, user);
             shift.UpdatedAt = now;
             uow.CommitChanges();
             return new ShiftOpResult(true, deposit ? "Внесение записано." : "Изъятие записано.", shift.Oid, null);
         });
     }
 
-    public ShiftOpResult CloseShift(Guid terminalOid, decimal countedCash, string? note)
+    public ShiftOpResult CloseShift(Guid terminalOid, decimal countedCash, string? note, PosActor actor)
     {
         if (countedCash < 0 || countedCash > MaxCashAmount)
         {
@@ -201,6 +203,7 @@ public sealed class ShiftAppService : IShiftAppService
         ShiftOpResult result = Retry("close shift", () =>
         {
             using UnitOfWork uow = new(_xpo.Session.DataLayer);
+            WebSysUserDetail user = PosOperatorGate.Require(uow, actor, PosPermissions.Shift);
             DateTime now = _clock.Now;
             WebPosWorkSessionPeriod shift = ShiftLedger.FindOpen(uow, terminalOid)
                                             ?? throw new InvalidOperationException("Смена уже закрыта.");
@@ -215,11 +218,11 @@ public sealed class ShiftAppService : IShiftAppService
             {
                 string token = diff > 0 ? WebPosWorkSessionMovementType.CashDrawerIn : WebPosWorkSessionMovementType.CashDrawerOut;
                 ShiftLedger.Add(uow, shift, ShiftLedger.EnsureType(uow, token), diff,
-                    $"{ShiftLedger.AdjustmentPrefix}: {(diff > 0 ? "излишек" : "недостача")} {Math.Abs(diff):0.00}", now, ord++);
+                    $"{ShiftLedger.AdjustmentPrefix}: {(diff > 0 ? "излишек" : "недостача")} {Math.Abs(diff):0.00}", now, ord++, user);
             }
 
             ShiftLedger.Add(uow, shift, ShiftLedger.EnsureType(uow, WebPosWorkSessionMovementType.CashDrawerClose),
-                countedCash, NoteOr(note, "Закрытие смены"), now, ord);
+                countedCash, NoteOr(note, "Закрытие смены"), now, ord, user);
 
             WriteTotals(uow, shift, movements, now);
             shift.SessionStatus = WebPosWorkSessionPeriod.StatusClose;
@@ -250,6 +253,7 @@ public sealed class ShiftAppService : IShiftAppService
         List<WebPosWorkSessionMovement> movements = ShiftLedger.LoadMovements(uow, new[] { shift.Oid });
         decimal opening = 0m, deposits = 0m, withdrawals = 0m;
         decimal? counted = null;
+        string? openedBy = null, closedBy = null;
         int salesCount = 0, returnsCount = 0;
         decimal salesTotal = 0m, returnsTotal = 0m;
         Dictionary<string, (string Name, decimal Sales, decimal Returns)> byPayment = new();
@@ -260,9 +264,11 @@ public sealed class ShiftAppService : IShiftAppService
             {
                 case WebPosWorkSessionMovementType.CashDrawerOpen:
                     opening += m.MovementAmount;
+                    openedBy ??= m.UserDetail != null ? PosOperatorGate.DisplayName(m.UserDetail) : null;
                     break;
                 case WebPosWorkSessionMovementType.CashDrawerClose:
                     counted = m.MovementAmount;
+                    closedBy = m.UserDetail != null ? PosOperatorGate.DisplayName(m.UserDetail) : null;
                     break;
                 case WebPosWorkSessionMovementType.CashDrawerIn when m.DocumentFinanceMaster == null && !ShiftLedger.IsAdjustment(m):
                     deposits += m.MovementAmount;
@@ -315,7 +321,9 @@ public sealed class ShiftAppService : IShiftAppService
             withdrawals,
             expected,
             closed ? counted : null,
-            closed && counted is decimal c ? c - expected : null);
+            closed && counted is decimal c ? c - expected : null,
+            openedBy,
+            closed ? closedBy : null);
     }
 
     public IReadOnlyList<ShiftListItem> RecentShifts(Guid terminalOid, int take = 10)
@@ -463,6 +471,7 @@ public sealed record ShiftPaymentTotal(string Token, string Name, decimal Sales,
 /// <param name="Number">Running shift number on this till.</param>
 /// <param name="CountedCash">Cash counted at close (Z report only).</param>
 /// <param name="Difference">Counted minus expected: positive = surplus, negative = shortage.</param>
+/// <param name="OpenedBy">Cashier who opened the shift; <paramref name="ClosedBy"/> who closed it.</param>
 public sealed record ShiftReport(
     Guid PeriodOid,
     string TerminalName,
@@ -480,7 +489,9 @@ public sealed record ShiftReport(
     decimal Withdrawals,
     decimal ExpectedCash,
     decimal? CountedCash,
-    decimal? Difference)
+    decimal? Difference,
+    string? OpenedBy,
+    string? ClosedBy)
 {
     public decimal Net => SalesTotal - ReturnsTotal;
 }

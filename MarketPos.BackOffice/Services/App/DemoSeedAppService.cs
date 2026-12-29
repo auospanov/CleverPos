@@ -33,7 +33,7 @@ public sealed class DemoSeedAppService : IDemoSeedAppService
     {
         try
         {
-            Session session = _xpo.Session;
+            using UnitOfWork session = new(_xpo.Session.DataLayer);
             int created = 0;
 
             WebFinWarehouse? wh = session.GetObjectByKey<WebFinWarehouse>(WarehouseOid)
@@ -108,15 +108,82 @@ public sealed class DemoSeedAppService : IDemoSeedAppService
             created += EnsureArticle(session, Article1Oid, "1001", "Кофе американо", "4600001001", 700m, wh);
             created += EnsureArticle(session, Article2Oid, "1002", "Чай чёрный", "4600001002", 450m, wh);
             created += EnsureArticle(session, Article3Oid, "1003", "Вода 0.5л", "4600001003", 250m, wh);
+            bool demoCashier = EnsureDemoCashier(session);
+            created += demoCashier ? 1 : 0;
 
-            session.FlushChanges();
+            session.CommitChanges();
             int articles = session.Query<WebFinArticle>().Count(a => !a.Disabled);
-            return (true, $"Demo ready. Created/updated ~{created} rows. Active articles: {articles}.");
+            return (true, $"Demo ready. Created/updated ~{created} rows. Active articles: {articles}." +
+                          (demoCashier ? $" Кассир «Демо кассир», PIN {DemoCashierPin}." : string.Empty));
         }
         catch (Exception ex)
         {
             return (false, ex.Message);
         }
+    }
+
+    private const string DemoCashierPin = "1111";
+    private static readonly Guid DemoProfileOid = new("6d3f0c1e-2b7a-4f1e-9c55-0a1b2c3d4e01");
+    private static readonly Guid DemoCashierOid = new("6d3f0c1e-2b7a-4f1e-9c55-0a1b2c3d4e02");
+
+    // Permission items the web POS checks; the existing LogicPOS row is reused by Token, these Oids only fill a gap.
+    private static readonly (string Token, Guid Oid, string Name)[] DemoPermissions =
+    {
+        (PosPermissions.Shift, new Guid("b55180d6-5992-4261-a6c9-cb8a43edd798"), "Work Sessions :: All Operations"),
+        (PosPermissions.Return, new Guid("3146b0c6-94e4-4b70-9d88-24a7e656d69d"), "Financial Documents :: Cancel Document"),
+        (PosPermissions.RemoveFromCart, new Guid("b55180d6-5992-4261-a6c9-cb8a43e28798"), "Ticket List :: Remove Items")
+    };
+
+    /// <summary>A cashier with all POS rights, only when the database has no user with a PIN yet.</summary>
+    private static bool EnsureDemoCashier(Session session)
+    {
+        if (session.Query<WebSysUserDetail>().Any(u => !u.Disabled && u.AccessPin != null && u.AccessPin != string.Empty))
+        {
+            return false;
+        }
+
+        WebSysUserProfile profile = session.GetObjectByKey<WebSysUserProfile>(DemoProfileOid)
+            ?? new WebSysUserProfile(session) { Oid = DemoProfileOid, Designation = "Демо кассир", Disabled = false };
+
+        foreach ((string token, Guid oid, string name) in DemoPermissions)
+        {
+            WebSysUserPermissionItem item = session.Query<WebSysUserPermissionItem>().FirstOrDefault(i => i.Token == token)
+                ?? new WebSysUserPermissionItem(session) { Oid = oid, Token = token, Designation = name, Disabled = false };
+            Guid itemOid = item.Oid;
+            bool granted = session.Query<WebSysUserPermissionProfile>().Any(p =>
+                p.UserProfile != null && p.UserProfile.Oid == DemoProfileOid &&
+                p.PermissionItem != null && p.PermissionItem.Oid == itemOid);
+            if (!granted)
+            {
+                _ = new WebSysUserPermissionProfile(session)
+                {
+                    Oid = Guid.NewGuid(),
+                    Granted = true,
+                    UserProfile = profile,
+                    PermissionItem = item,
+                    Disabled = false
+                };
+            }
+        }
+
+        WebSysUserDetail? user = session.GetObjectByKey<WebSysUserDetail>(DemoCashierOid);
+        if (user == null)
+        {
+            uint code = (session.Query<WebSysUserDetail>().OrderByDescending(u => u.Code).Select(u => (uint?)u.Code).FirstOrDefault() ?? 0) + 10;
+            user = new WebSysUserDetail(session)
+            {
+                Oid = DemoCashierOid,
+                Code = code,
+                CodeInternal = DemoCashierOid.ToString()[..30],
+                Name = "Демо кассир"
+            };
+        }
+
+        user.AccessPin = PinHasher.Hash(DemoCashierPin);
+        user.PasswordReset = false;
+        user.Profile = profile;
+        user.Disabled = false;
+        return true;
     }
 
     private static int EnsureArticle(

@@ -18,6 +18,9 @@ public class BackOfficeOptions
     /// <summary>Time zone for document dates (container clock is UTC).</summary>
     public string TimeZoneId { get; set; } = "Asia/Almaty";
 
+    /// <summary>POS locks and asks the cashier PIN again after this many idle minutes (0 = never).</summary>
+    public int CashierIdleLockMinutes { get; set; } = 15;
+
     /// <summary>Folder for ASP.NET data-protection keys so login cookies survive restarts.</summary>
     public string? DataProtectionKeysPath { get; set; }
 

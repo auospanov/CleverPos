@@ -54,15 +54,15 @@ public static class ShiftLedger
     /// Books a paid document into the shift. <paramref name="signedAmount"/> is positive for a sale, negative for a refund.
     /// Touches the shift so a concurrent close fails with a locking error instead of missing the document.
     /// </summary>
-    public static void RecordDocument(Session session, WebPosWorkSessionPeriod period, WebFinDocumentFinanceMaster doc, decimal signedAmount, DateTime now)
+    public static void RecordDocument(Session session, WebPosWorkSessionPeriod period, WebFinDocumentFinanceMaster doc, decimal signedAmount, DateTime now, WebSysUserDetail? user)
     {
         string description = $"{doc.DocumentNumber} : {(signedAmount >= 0 ? "Продажа" : "Возврат")}";
-        Add(session, period, EnsureType(session, WebPosWorkSessionMovementType.FinanceDocument), signedAmount, description, now, 1, doc);
+        Add(session, period, EnsureType(session, WebPosWorkSessionMovementType.FinanceDocument), signedAmount, description, now, 1, user, doc);
 
         if (PaymentTokens.IsCash(doc.PaymentMethod?.Token))
         {
             string drawer = signedAmount >= 0 ? WebPosWorkSessionMovementType.CashDrawerIn : WebPosWorkSessionMovementType.CashDrawerOut;
-            Add(session, period, EnsureType(session, drawer), signedAmount, description, now, 2, doc);
+            Add(session, period, EnsureType(session, drawer), signedAmount, description, now, 2, user, doc);
         }
 
         period.UpdatedAt = now;
@@ -76,6 +76,7 @@ public static class ShiftLedger
         string? description,
         DateTime now,
         uint ord,
+        WebSysUserDetail? user,
         WebFinDocumentFinanceMaster? doc = null)
     {
         return new WebPosWorkSessionMovement(session)
@@ -87,6 +88,7 @@ public static class ShiftLedger
             MovementAmount = amount,
             Description = description is { Length: > 255 } ? description[..255] : description,
             Terminal = period.Terminal,
+            UserDetail = user,
             WorkSessionPeriod = period,
             WorkSessionMovementType = type,
             DocumentFinanceMaster = doc,

@@ -56,6 +56,7 @@ public sealed record ReceiptLine(string Name, decimal Quantity, decimal Price, d
 
 /// <summary>Receipt content; the agent lays it out for the printer (width, code page, QR).</summary>
 /// <param name="FiscalNote">Shown when the receipt was not registered with the OFD.</param>
+/// <param name="Cashier">Cashier name printed on the receipt.</param>
 public sealed record ReceiptDocument(
     string Title,
     string? Subtitle,
@@ -69,7 +70,8 @@ public sealed record ReceiptDocument(
     string? Rrn,
     string? FiscalNumber,
     string? FiscalQrUrl,
-    string? FiscalNote);
+    string? FiscalNote,
+    string? Cashier = null);
 
 public sealed record PrintReceiptRequest(string? PrinterName, ReceiptDocument Receipt);
 

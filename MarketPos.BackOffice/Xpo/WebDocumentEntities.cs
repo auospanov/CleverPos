@@ -237,6 +237,45 @@ public class WebFinDocumentFinanceMaster : XPCustomObject
         set => SetPropertyValue(nameof(Currency), ref _currency, value);
     }
 
+    private WebSysUserDetail? _createdBy;
+
+    /// <summary>Cashier who issued the document (LogicPOS Entity.CreatedBy).</summary>
+    [Persistent("CreatedBy")]
+    public WebSysUserDetail? CreatedBy
+    {
+        get => _createdBy;
+        set => SetPropertyValue(nameof(CreatedBy), ref _createdBy, value);
+    }
+
+    private WebPosTerminal? _createdWhere;
+
+    [Persistent("CreatedWhere")]
+    public WebPosTerminal? CreatedWhere
+    {
+        get => _createdWhere;
+        set => SetPropertyValue(nameof(CreatedWhere), ref _createdWhere, value);
+    }
+
+    private string? _documentCreatorUser;
+
+    /// <summary>Creator user CodeInternal, as the desktop stores it.</summary>
+    [Size(30)]
+    public string? DocumentCreatorUser
+    {
+        get => _documentCreatorUser;
+        set => SetPropertyValue(nameof(DocumentCreatorUser), ref _documentCreatorUser, value);
+    }
+
+    private string? _documentStatusUser;
+
+    /// <summary>CodeInternal of the user who set the current status (issue or annul).</summary>
+    [Size(30)]
+    public string? DocumentStatusUser
+    {
+        get => _documentStatusUser;
+        set => SetPropertyValue(nameof(DocumentStatusUser), ref _documentStatusUser, value);
+    }
+
     private bool _disabled;
     public bool Disabled
     {
@@ -411,6 +450,42 @@ public class WebSysUserDetail : XPCustomObject
     {
         get => _name;
         set => SetPropertyValue(nameof(Name), ref _name, value);
+    }
+
+    private string? _accessPin;
+
+    /// <summary>Salted SHA-512 "salt*hash" (LogicPOS CryptographyUtils); plain text in old databases.</summary>
+    [Size(255)]
+    public string? AccessPin
+    {
+        get => _accessPin;
+        set => SetPropertyValue(nameof(AccessPin), ref _accessPin, value);
+    }
+
+    private bool _passwordReset;
+
+    /// <summary>The user must choose a new PIN at the next login.</summary>
+    public bool PasswordReset
+    {
+        get => _passwordReset;
+        set => SetPropertyValue(nameof(PasswordReset), ref _passwordReset, value);
+    }
+
+    private DateTime? _passwordResetDate;
+
+    public DateTime? PasswordResetDate
+    {
+        get => _passwordResetDate;
+        set => SetPropertyValue(nameof(PasswordResetDate), ref _passwordResetDate, value);
+    }
+
+    private WebSysUserProfile? _profile;
+
+    [Persistent("Profile")]
+    public WebSysUserProfile? Profile
+    {
+        get => _profile;
+        set => SetPropertyValue(nameof(Profile), ref _profile, value);
     }
 
     private bool _disabled;

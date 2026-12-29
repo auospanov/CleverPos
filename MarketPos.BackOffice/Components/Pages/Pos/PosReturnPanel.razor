@@ -4,6 +4,7 @@
 @inject ICompanyTenantContext Tenant
 @inject IReturnAppService Returns
 @inject LocalAgentClient Agent
+@inject CashierSession Cashier
 
 <div class="pos-return">
     <header class="pos-top">
@@ -25,6 +26,11 @@
     @if (!string.IsNullOrEmpty(_status))
     {
         <div class="alert alert-success">@_status</div>
+    }
+
+    @if (_approval)
+    {
+        <PosApproval Permission="@PosPermissions.Return" OnApproved="RunApproved" OnCancel="() => _approval = false" />
     }
 
     @if (_sale == null)
@@ -211,7 +217,36 @@
     /// Save credit note + stock back → (card) refund on the terminal; if the refund fails, annul the credit
     /// note so stock and books match the money → OFD return → print.
     /// </summary>
+    private bool _approval;
+
+    /// <summary>Returns need FINANCE_DOCUMENT_CANCEL_DOCUMENT; without it a supervisor confirms with their PIN.</summary>
     private async Task ReturnAsync()
+    {
+        if (!CanSubmit || !Cashier.Touch())
+        {
+            return;
+        }
+
+        if (Cashier.Current?.Can(PosPermissions.Return) == true)
+        {
+            await DoReturnAsync(null);
+        }
+        else
+        {
+            _approval = true;
+        }
+    }
+
+    private async Task RunApproved(PosOperator approver)
+    {
+        _approval = false;
+        if (Cashier.Touch())
+        {
+            await DoReturnAsync(approver.UserOid);
+        }
+    }
+
+    private async Task DoReturnAsync(Guid? approver)
     {
         if (!CanSubmit || _sale == null)
         {
@@ -238,7 +273,7 @@
                 return;
             }
 
-            ReturnResult result = Returns.CompleteReturn(quote, TillOid);
+            ReturnResult result = Returns.CompleteReturn(quote, TillOid, Cashier.Actor(approver));
             if (!result.Ok)
             {
                 _error = "Возврат не сохранён: " + result.Message;
@@ -252,7 +287,7 @@
                     quote.Total, "KZT", quote.Sale.Rrn, result.DocumentNumber, CancellationToken.None);
                 if (!refund.Ok)
                 {
-                    bool annulled = Returns.AnnulReturn(result.ReturnOid!.Value, "Возврат на карту не прошёл");
+                    bool annulled = Returns.AnnulReturn(result.ReturnOid!.Value, "Возврат на карту не прошёл", Cashier.Current?.UserOid);
                     _error = $"Возврат на карту не прошёл: {refund.Message}. " + (annulled
                         ? "Документ возврата аннулирован, остатки восстановлены — деньги клиенту не возвращены."
                         : $"ВНИМАНИЕ: не удалось аннулировать возврат {result.DocumentNumber} — аннулируйте его в офисе.");
@@ -271,7 +306,7 @@
                 Agent,
                 PosReceipts.FiscalForReturn(quote, result),
                 isReturn: true,
-                f => PosReceipts.ForReturn(Tenant.CompanyName ?? "MarketPos", quote, result, refundRrn, f),
+                f => PosReceipts.ForReturn(Tenant.CompanyName ?? "MarketPos", quote, result, refundRrn, f, Cashier.Current?.Name),
                 note => Returns.AppendNote(result.ReturnOid!.Value, note),
                 CancellationToken.None);
 

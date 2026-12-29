@@ -1,0 +1,81 @@
+@using MarketPos.BackOffice.Services.App
+@inject ICashierAuthService Auth
+
+@* Supervisor approval: someone holding the permission confirms one operation with their PIN. *@
+<div class="alert alert-info pos-approval">
+    <div class="mb-2">
+        <strong>Нужно подтверждение:</strong> @PosPermissions.Describe(Permission).
+        У кассира нет этого права — пусть подтвердит старший.
+    </div>
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="text-danger mb-2">@_error</div>
+    }
+    @if (_approvers.Count == 0)
+    {
+        <div class="mb-2">Нет пользователей с этим правом. Выдайте право профилю в LogicPOS.</div>
+        <button class="btn btn-sm btn-outline-secondary" @onclick="OnCancel">Отмена</button>
+    }
+    else
+    {
+        <form class="d-flex flex-wrap gap-2" @onsubmit="ApproveAsync" @onsubmit:preventDefault>
+            <select class="form-select form-select-sm" style="max-width:220px" @bind="_approverText" disabled="@_busy">
+                @foreach (CashierListItem a in _approvers)
+                {
+                    <option value="@a.Oid">@a.Name</option>
+                }
+            </select>
+            <input type="password" inputmode="numeric" autocomplete="off" maxlength="12" class="form-control form-control-sm" style="max-width:140px"
+                   placeholder="PIN" @bind="_pin" disabled="@_busy" />
+            <button type="submit" class="btn btn-sm btn-primary" disabled="@_busy">Подтвердить</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnCancel" disabled="@_busy">Отмена</button>
+        </form>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Permission { get; set; } = string.Empty;
+
+    [Parameter] public EventCallback<PosOperator> OnApproved { get; set; }
+
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private List<CashierListItem> _approvers = new();
+    private string _approverText = string.Empty;
+    private string _pin = string.Empty;
+    private string? _error;
+    private bool _busy;
+
+    protected override void OnInitialized()
+    {
+        _approvers = Auth.ListApprovers(Permission).ToList();
+        _approverText = _approvers.FirstOrDefault()?.Oid.ToString() ?? string.Empty;
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (_busy || !Guid.TryParse(_approverText, out Guid oid))
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            PinResult r = Auth.Approve(oid, _pin, Permission);
+            _pin = string.Empty;
+            if (!r.Ok)
+            {
+                _error = r.Message;
+                return;
+            }
+
+            await OnApproved.InvokeAsync(r.Operator!);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

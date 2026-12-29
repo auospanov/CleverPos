@@ -13,6 +13,7 @@
 @inject ISaleAppService SaleService
 @inject IReturnAppService Returns
 @inject IShiftAppService Shifts
+@inject CashierSession Cashier
 @inject IDemoSeedAppService DemoSeed
 @inject LocalAgentClient Agent
 @inject AgentRegistry Registry
@@ -61,6 +62,20 @@
         </div>
     </div>
 }
+else if (!Cashier.IsLoggedIn)
+{
+    <PosCashierLogin Title="@(_lockedName != null ? $"Касса заблокирована ({_lockedName})" : "Вход кассира")" OnLoggedIn="OnCashierLoggedIn">
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <div class="alert alert-danger mt-3">@_error</div>
+        }
+        <div class="mt-3 d-flex flex-wrap gap-2">
+            <span class="text-muted align-self-center">@Tenant.CompanyName</span>
+            <button class="btn btn-link" @onclick="ClearCompany">Сменить компанию</button>
+            <a class="btn btn-link" href="/office">Офис</a>
+        </div>
+    </PosCashierLogin>
+}
 else if (_shiftMode && _till != null)
 {
     <PosShiftPanel Till="_till" OnExit="ExitShiftPanel" OnChanged="RefreshShift" />
@@ -98,6 +113,8 @@ else
                 <span class="pos-agent @(Agent.IsOnline ? "ok" : "bad")" title="@(Agent.Current?.Hello?.Machine)">
                     @(Agent.IsOnline ? $"Агент: {Agent.Current!.DeviceName}" : "Агент off")
                 </span>
+                <span class="pos-agent ok" title="@Cashier.Current?.Profile">@Cashier.Current?.Name</span>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="Lock" disabled="@_busy" title="Заблокировать кассу">Блок</button>
             </header>
             <div class="pos-articles">
                 @foreach (PosArticleItem a in _articles)
@@ -122,6 +139,10 @@ else
             @if (!string.IsNullOrEmpty(_status))
             {
                 <div class="alert alert-success">@_status</div>
+            }
+            @if (_approval != null)
+            {
+                <PosApproval Permission="@_approval.Permission" OnApproved="RunApproved" OnCancel="() => _approval = null" />
             }
             @if (!ShiftReady)
             {
@@ -148,8 +169,8 @@ else
             </ul>
             <div class="pos-total">Итого: @CartTotal.ToString("0.00")</div>
             <div class="pos-pay">
-                <button class="btn btn-success btn-lg" disabled="@(_busy || _cart.Count == 0 || !ShiftReady)" @onclick="PayCashAsync">Нал</button>
-                <button class="btn btn-primary btn-lg" disabled="@(_busy || _cart.Count == 0 || !Agent.IsOnline || !ShiftReady)" @onclick="PayCardAsync">Карта</button>
+                <button class="btn btn-success btn-lg" disabled="@(_busy || _approval != null || _cart.Count == 0 || !ShiftReady)" @onclick="PayCashAsync">Нал</button>
+                <button class="btn btn-primary btn-lg" disabled="@(_busy || _approval != null || _cart.Count == 0 || !Agent.IsOnline || !ShiftReady)" @onclick="PayCardAsync">Карта</button>
             </div>
             <button class="btn btn-outline-danger mt-2" @onclick="() => _returnMode = true" disabled="@_busy">Возврат</button>
             <button class="btn btn-link" @onclick="ClearCompany" disabled="@_busy">Сменить компанию</button>
@@ -199,6 +220,7 @@ else
     protected override async Task OnInitializedAsync()
     {
         Registry.Changed += OnAgentsChanged;
+        StartLockTimer();
         await Owner.InitializeAsync();
         if (Tenant.IsSelected)
         {
@@ -210,7 +232,11 @@ else
         }
     }
 
-    public void Dispose() => Registry.Changed -= OnAgentsChanged;
+    public void Dispose()
+    {
+        Registry.Changed -= OnAgentsChanged;
+        _lockTimer?.Dispose();
+    }
 
     private void OnAgentsChanged(Guid licenseId)
     {
@@ -377,6 +403,11 @@ else
 
     private void AddToCart(PosArticleItem a)
     {
+        if (!Cashier.Touch())
+        {
+            return;
+        }
+
         CartLine? existing = _cart.FirstOrDefault(c => c.ArticleOid == a.Oid);
         if (existing != null)
         {
@@ -390,14 +421,115 @@ else
 
     private void ChangeQty(CartLine line, int delta)
     {
-        line.Quantity += delta;
-        if (line.Quantity <= 0)
+        if (!Cashier.Touch())
         {
-            _cart.Remove(line);
+            return;
+        }
+
+        if (delta > 0)
+        {
+            line.Quantity += delta;
+            return;
+        }
+
+        // Taking goods off the receipt needs TICKETLIST_DELETE (as on the desktop), else a supervisor PIN.
+        WithPermission(PosPermissions.RemoveFromCart, _ =>
+        {
+            line.Quantity += delta;
+            if (line.Quantity <= 0)
+            {
+                _cart.Remove(line);
+            }
+
+            return Task.CompletedTask;
+        });
+    }
+
+    private void RemoveLine(CartLine line)
+    {
+        if (Cashier.Touch())
+        {
+            WithPermission(PosPermissions.RemoveFromCart, _ =>
+            {
+                _cart.Remove(line);
+                return Task.CompletedTask;
+            });
         }
     }
 
-    private void RemoveLine(CartLine line) => _cart.Remove(line);
+    private sealed record PendingApproval(string Permission, Func<Guid?, Task> Run);
+
+    private PendingApproval? _approval;
+
+    /// <summary>Runs now if the cashier has the right; otherwise asks a supervisor PIN and runs with the approver.</summary>
+    private void WithPermission(string permission, Func<Guid?, Task> run)
+    {
+        if (Cashier.Current?.Can(permission) == true)
+        {
+            _ = run(null);
+            return;
+        }
+
+        _approval = new PendingApproval(permission, run);
+    }
+
+    private async Task RunApproved(PosOperator approver)
+    {
+        PendingApproval? pending = _approval;
+        _approval = null;
+        if (pending != null && Cashier.Touch())
+        {
+            await pending.Run(approver.UserOid);
+        }
+    }
+
+    private string? _lockedName;
+    private Guid? _cartOwner;
+    private Timer? _lockTimer;
+
+    private void OnCashierLoggedIn(PosOperator op)
+    {
+        // Another cashier does not inherit the previous receipt.
+        if (_cartOwner != op.UserOid)
+        {
+            _cart.Clear();
+            _approval = null;
+        }
+
+        _cartOwner = op.UserOid;
+        _lockedName = null;
+        _warning = _status = null;
+        RefreshShift();
+    }
+
+    private void Lock()
+    {
+        _lockedName = Cashier.Current?.Name;
+        _approval = null;
+        _shiftMode = false;
+        _returnMode = false;
+        Cashier.SignOut();
+    }
+
+    /// <summary>Re-renders twice a minute so an idle POS switches to the PIN screen by itself.</summary>
+    private void StartLockTimer()
+    {
+        bool wasLoggedIn = Cashier.IsLoggedIn;
+        _lockTimer = new Timer(_ =>
+        {
+            bool now = Cashier.IsLoggedIn;
+            if (now != wasLoggedIn)
+            {
+                if (!now && _lockedName == null && _cartOwner != null)
+                {
+                    _lockedName = "нет активности";
+                }
+
+                wasLoggedIn = now;
+                _ = InvokeAsync(StateHasChanged);
+            }
+        }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+    }
 
     private decimal CartTotal => _cart.Sum(l => l.LineTotal);
 
@@ -410,7 +542,7 @@ else
     /// </summary>
     private async Task PayAsync(string paymentToken)
     {
-        if (_busy)
+        if (_busy || !Cashier.Touch())
         {
             return;
         }
@@ -473,7 +605,7 @@ else
             }
 
             // 3. Save document + stock in one transaction.
-            SaleResult result = SaleService.CompleteSale(quote, rrn, _till.Oid);
+            SaleResult result = SaleService.CompleteSale(quote, rrn, _till.Oid, Cashier.Actor());
             if (!result.Ok)
             {
                 _error = "Продажа не сохранена: " + result.Message;
@@ -493,7 +625,7 @@ else
                 Agent,
                 PosReceipts.FiscalForSale(quote, result),
                 isReturn: false,
-                f => PosReceipts.ForSale(Tenant.CompanyName ?? "MarketPos", quote, result, rrn, f),
+                f => PosReceipts.ForSale(Tenant.CompanyName ?? "MarketPos", quote, result, rrn, f, Cashier.Current?.Name),
                 note => Returns.AppendNote(result.DocumentOid!.Value, note),
                 CancellationToken.None);
 
@@ -530,6 +662,10 @@ else
 
     private void ClearCompany()
     {
+        Cashier.SignOut();
+        _cartOwner = null;
+        _lockedName = null;
+        _approval = null;
         _returnMode = false;
         _shiftMode = false;
         _till = null;

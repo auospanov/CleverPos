@@ -20,10 +20,10 @@ public interface IReturnAppService
     ReturnQuote PrepareReturn(ReturnRequest request);
 
     /// <summary>Saves the credit note and puts stock back, in one transaction.</summary>
-    ReturnResult CompleteReturn(ReturnQuote quote, Guid terminalOid);
+    ReturnResult CompleteReturn(ReturnQuote quote, Guid terminalOid, PosActor actor);
 
     /// <summary>Annuls a credit note and takes the stock out again (the card refund did not go through).</summary>
-    bool AnnulReturn(Guid returnOid, string reason);
+    bool AnnulReturn(Guid returnOid, string reason, Guid? userOid = null);
 
     /// <summary>Appends a note (refund RRN, OFD number) to a document.</summary>
     void AppendNote(Guid documentOid, string note);
@@ -132,7 +132,7 @@ public sealed partial class ReturnAppService : IReturnAppService
         return new ReturnQuote(true, "ok", sale, reason.Length > 50 ? reason[..50] : reason, lines, sum);
     }
 
-    public ReturnResult CompleteReturn(ReturnQuote quote, Guid terminalOid)
+    public ReturnResult CompleteReturn(ReturnQuote quote, Guid terminalOid, PosActor actor)
     {
         if (!quote.Ok || quote.Sale == null || quote.Lines.Count == 0)
         {
@@ -143,7 +143,7 @@ public sealed partial class ReturnAppService : IReturnAppService
         {
             try
             {
-                return SaveOnce(quote, terminalOid);
+                return SaveOnce(quote, terminalOid, actor);
             }
             catch (LockingException) when (attempt < MaxSaveAttempts)
             {
@@ -163,7 +163,7 @@ public sealed partial class ReturnAppService : IReturnAppService
         }
     }
 
-    public bool AnnulReturn(Guid returnOid, string reason)
+    public bool AnnulReturn(Guid returnOid, string reason, Guid? userOid = null)
     {
         for (int attempt = 1; attempt <= MaxSaveAttempts; attempt++)
         {
@@ -184,6 +184,11 @@ public sealed partial class ReturnAppService : IReturnAppService
                 DateTime now = _clock.Now;
                 nc.DocumentStatusStatus = "A";
                 nc.DocumentStatusReason = Truncate(reason, 50);
+                if (userOid is Guid uid && uow.GetObjectByKey<WebSysUserDetail>(uid) is WebSysUserDetail annulledBy)
+                {
+                    nc.DocumentStatusUser = SaleAppService.Code30(annulledBy.CodeInternal);
+                }
+
                 nc.DocumentStatusDate = now.ToString("yyyy-MM-ddTHH:mm:ss");
                 nc.UpdatedAt = now;
                 nc.Notes = AppendLine(nc.Notes, "Аннулирован: " + reason);
@@ -232,10 +237,11 @@ public sealed partial class ReturnAppService : IReturnAppService
         }
     }
 
-    private ReturnResult SaveOnce(ReturnQuote quote, Guid terminalOid)
+    private ReturnResult SaveOnce(ReturnQuote quote, Guid terminalOid, PosActor actor)
     {
         using UnitOfWork uow = new(_xpo.Session.DataLayer);
         DateTime now = _clock.Now;
+        WebSysUserDetail cashier = PosOperatorGate.Require(uow, actor, PosPermissions.Return);
         WebPosWorkSessionPeriod shift = ShiftLedger.RequireOpenShift(uow, terminalOid, now);
 
         // Re-check inside the transaction: another till may have returned the same items meanwhile.
@@ -279,6 +285,10 @@ public sealed partial class ReturnAppService : IReturnAppService
             Payed = true,
             PayedDate = now,
             Disabled = false,
+            CreatedBy = cashier,
+            CreatedWhere = shift.Terminal,
+            DocumentCreatorUser = SaleAppService.Code30(cashier.CodeInternal),
+            DocumentStatusUser = SaleAppService.Code30(cashier.CodeInternal),
             // LogicPOS shows the reason from Notes on credit notes.
             Notes = $"{quote.Reason} · возврат по {sale.DocumentNumber} · Web POS"
         };
@@ -332,7 +342,7 @@ public sealed partial class ReturnAppService : IReturnAppService
             }
         }
 
-        ShiftLedger.RecordDocument(uow, shift, nc, -quote.Total, now);
+        ShiftLedger.RecordDocument(uow, shift, nc, -quote.Total, now, cashier);
 
         // Touch the sale so two tills returning the same receipt at once hit OptimisticLockField.
         sale.UpdatedAt = now;

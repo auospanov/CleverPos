@@ -5,6 +5,7 @@
 @inject IShiftAppService Shifts
 @inject LocalAgentClient Agent
 @inject BusinessClock Clock
+@inject CashierSession Cashier
 
 <div class="pos-return">
     <header class="pos-top">
@@ -24,6 +25,11 @@
     @if (!string.IsNullOrEmpty(_status))
     {
         <div class="alert alert-success">@_status</div>
+    }
+
+    @if (_approval != null)
+    {
+        <PosApproval Permission="@PosPermissions.Shift" OnApproved="RunApproved" OnCancel="() => _approval = null" />
     }
 
     @if (!_state.IsOpen)
@@ -105,9 +111,17 @@
             <table class="table table-sm mt-2" style="max-width:520px">
                 <tbody>
                 <tr><td>Открыта</td><td class="text-end">@_report.OpenedAt.ToString("dd.MM.yyyy HH:mm")</td></tr>
+                @if (!string.IsNullOrEmpty(_report.OpenedBy))
+                {
+                    <tr><td>Открыл</td><td class="text-end">@_report.OpenedBy</td></tr>
+                }
                 @if (_report.ClosedAt is DateTime closedAt)
                 {
                     <tr><td>Закрыта</td><td class="text-end">@closedAt.ToString("dd.MM.yyyy HH:mm")</td></tr>
+                    @if (!string.IsNullOrEmpty(_report.ClosedBy))
+                    {
+                        <tr><td>Закрыл</td><td class="text-end">@_report.ClosedBy</td></tr>
+                    }
                 }
                 <tr><td>Продажи (@_report.SalesCount)</td><td class="text-end">@_report.SalesTotal.ToString("0.00")</td></tr>
                 <tr><td>Возвраты (@_report.ReturnsCount)</td><td class="text-end">@_report.ReturnsTotal.ToString("0.00")</td></tr>
@@ -232,7 +246,45 @@
         _ofdShiftNumber = null;
     }
 
-    private async Task OpenAsync()
+    private sealed record PendingApproval(Func<Guid?, Task> Run);
+
+    private PendingApproval? _approval;
+
+    /// <summary>Shift operations need WORKSESSION_ALL; without it a supervisor confirms with their PIN.</summary>
+    private async Task WithShiftPermission(Func<Guid?, Task> run)
+    {
+        if (!Cashier.Touch())
+        {
+            return;
+        }
+
+        if (Cashier.Current?.Can(PosPermissions.Shift) == true)
+        {
+            await run(null);
+        }
+        else
+        {
+            _approval = new PendingApproval(run);
+        }
+    }
+
+    private async Task RunApproved(PosOperator approver)
+    {
+        PendingApproval? pending = _approval;
+        _approval = null;
+        if (pending != null && Cashier.Touch())
+        {
+            await pending.Run(approver.UserOid);
+        }
+    }
+
+    private Task OpenAsync() => WithShiftPermission(DoOpenAsync);
+
+    private Task CashAsync(bool deposit) => WithShiftPermission(approver => DoCashAsync(deposit, approver));
+
+    private Task CloseAsync() => WithShiftPermission(DoCloseAsync);
+
+    private async Task DoOpenAsync(Guid? approver)
     {
         if (_busy)
         {
@@ -243,7 +295,7 @@
         ClearMessages();
         try
         {
-            ShiftOpResult r = Shifts.OpenShift(Till.Oid, _openingCash, _note);
+            ShiftOpResult r = Shifts.OpenShift(Till.Oid, _openingCash, _note, Cashier.Actor(approver));
             if (!r.Ok)
             {
                 _error = r.Message;
@@ -261,7 +313,7 @@
         }
     }
 
-    private async Task CashAsync(bool deposit)
+    private async Task DoCashAsync(bool deposit, Guid? approver)
     {
         if (_busy)
         {
@@ -273,7 +325,7 @@
         try
         {
             decimal amount = _cashAmount;
-            ShiftOpResult r = Shifts.CashMovement(Till.Oid, amount, deposit, _cashNote);
+            ShiftOpResult r = Shifts.CashMovement(Till.Oid, amount, deposit, _cashNote, Cashier.Actor(approver));
             if (!r.Ok)
             {
                 _error = r.Message;
@@ -293,7 +345,7 @@
                 }
 
                 PrintResult print = await Agent.PrintReportAsync(
-                    PosShiftReports.ForCash(Company, Till.Name, amount, deposit, _state.ExpectedCash, _cashNote, Clock.Now),
+                    PosShiftReports.ForCash(Company, Till.Name, amount, deposit, _state.ExpectedCash, _cashNote, Clock.Now, Cashier.Current?.Name),
                     CancellationToken.None);
                 if (!print.Ok)
                 {
@@ -330,7 +382,7 @@
         _confirmClose = _state.IsOpen;
     }
 
-    private async Task CloseAsync()
+    private async Task DoCloseAsync(Guid? approver)
     {
         if (_busy)
         {
@@ -341,7 +393,7 @@
         ClearMessages();
         try
         {
-            ShiftOpResult r = Shifts.CloseShift(Till.Oid, _countedCash, _note);
+            ShiftOpResult r = Shifts.CloseShift(Till.Oid, _countedCash, _note, Cashier.Actor(approver));
             _confirmClose = false;
             if (!r.Ok)
             {

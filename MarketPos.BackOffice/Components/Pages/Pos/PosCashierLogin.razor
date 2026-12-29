@@ -1,0 +1,204 @@
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.App
+@inject ICashierAuthService Auth
+@inject CashierSession Cashier
+
+@* Cashier login by LogicPOS user + PIN; forces a new PIN when LogicPOS flagged it for reset. *@
+<div class="pos-login">
+    <h1>@Title</h1>
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+
+    @if (_selected == null)
+    {
+        <p>Выберите кассира.</p>
+        @if (_cashiers.Count == 0)
+        {
+            <div class="alert alert-warning">Нет пользователей с PIN. Создайте кассира и задайте PIN в LogicPOS.</div>
+        }
+        <ul class="pos-tenant-list">
+            @foreach (CashierListItem c in _cashiers)
+            {
+                <li>
+                    <button class="btn btn-primary" @onclick="() => Select(c)">
+                        @c.Name
+                        @if (!string.IsNullOrWhiteSpace(c.Profile))
+                        {
+                            <small class="d-block opacity-75">@c.Profile</small>
+                        }
+                    </button>
+                </li>
+            }
+        </ul>
+    }
+    else if (!_mustChange)
+    {
+        <p><strong>@_selected.Name</strong> — введите PIN</p>
+        <form class="d-flex gap-2" @onsubmit="LoginAsync" @onsubmit:preventDefault>
+            <input type="password" inputmode="numeric" autocomplete="off" maxlength="12" class="form-control" style="max-width:180px"
+                   @bind="_pin" @ref="_pinInput" disabled="@_busy" />
+            <button type="submit" class="btn btn-success" disabled="@_busy">Войти</button>
+            <button type="button" class="btn btn-link" @onclick="Back" disabled="@_busy">Другой кассир</button>
+        </form>
+    }
+    else
+    {
+        <p><strong>@_selected.Name</strong>, задайте новый PIN (4–12 цифр).</p>
+        <form class="d-flex flex-wrap gap-2" @onsubmit="ChangePinAsync" @onsubmit:preventDefault>
+            <input type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" class="form-control" style="max-width:160px"
+                   placeholder="Новый PIN" @bind="_newPin" disabled="@_busy" />
+            <input type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" class="form-control" style="max-width:160px"
+                   placeholder="Ещё раз" @bind="_newPin2" disabled="@_busy" />
+            <button type="submit" class="btn btn-success" disabled="@_busy">Сохранить</button>
+            <button type="button" class="btn btn-link" @onclick="Back" disabled="@_busy">Отмена</button>
+        </form>
+    }
+
+    @ChildContent
+</div>
+
+@code {
+    [Parameter] public string Title { get; set; } = "Вход кассира";
+
+    [Parameter] public EventCallback<PosOperator> OnLoggedIn { get; set; }
+
+    /// <summary>Extra buttons under the form (change company, office link).</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private List<CashierListItem> _cashiers = new();
+    private CashierListItem? _selected;
+    private ElementReference _pinInput;
+    private string _pin = string.Empty;
+    private string _newPin = string.Empty;
+    private string _newPin2 = string.Empty;
+    private string? _currentPin;
+    private bool _mustChange;
+    private bool _busy;
+    private bool _focusPin;
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        try
+        {
+            _cashiers = Auth.ListCashiers().ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = "Пользователи: " + ex.Message;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusPin)
+        {
+            _focusPin = false;
+            try
+            {
+                await _pinInput.FocusAsync();
+            }
+            catch (InvalidOperationException)
+            {
+                // Element not rendered (state changed meanwhile).
+            }
+        }
+    }
+
+    private void Select(CashierListItem c)
+    {
+        _selected = c;
+        _pin = string.Empty;
+        _error = null;
+        _focusPin = true;
+    }
+
+    private void Back()
+    {
+        _selected = null;
+        _mustChange = false;
+        _currentPin = null;
+        _pin = _newPin = _newPin2 = string.Empty;
+        _error = null;
+    }
+
+    private async Task LoginAsync()
+    {
+        if (_selected == null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            PinResult r = Auth.Login(_selected.Oid, _pin);
+            if (!r.Ok)
+            {
+                _error = r.Message;
+                _pin = string.Empty;
+                _focusPin = true;
+                return;
+            }
+
+            if (r.MustChangePin)
+            {
+                // Keep the verified PIN in memory only until the new one is saved.
+                _currentPin = _pin;
+                _pin = string.Empty;
+                _mustChange = true;
+                return;
+            }
+
+            await CompleteAsync(r.Operator!);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ChangePinAsync()
+    {
+        if (_selected == null || _busy || _currentPin == null)
+        {
+            return;
+        }
+
+        if (_newPin != _newPin2)
+        {
+            _error = "PIN не совпадают.";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            PinResult r = Auth.ChangePin(_selected.Oid, _currentPin, _newPin);
+            if (!r.Ok)
+            {
+                _error = r.Message;
+                return;
+            }
+
+            _currentPin = null;
+            await CompleteAsync(r.Operator!);
+        }
+        finally
+        {
+            _newPin = _newPin2 = string.Empty;
+            _busy = false;
+        }
+    }
+
+    private async Task CompleteAsync(PosOperator op)
+    {
+        Cashier.SignIn(op);
+        Back();
+        await OnLoggedIn.InvokeAsync(op);
+    }
+}

@@ -64,6 +64,26 @@ device (`HardwareId` `WEB-…`), or one shared «Веб-касса (браузе
 - The Day period is closed with the last web shift only if the web opened it; a day opened by the desktop is left to it.
 - Opening cash is not sent to the OFD (do a «Внесение» if the OFD must see it).
 
+## Cashiers (PIN login)
+
+After choosing the company the POS asks for a cashier: an active LogicPOS user (`sys_userdetail`) with a PIN.
+The PIN is checked the way the desktop stores it (`salt*SHA512`, also plain text and the old `System.Byte[]` salt);
+an empty PIN never logs in on the web. `PasswordReset` makes the cashier set a new PIN (4–12 digits) first.
+Five wrong PINs lock that user for 5 minutes.
+
+- The cashier is written like the desktop does: `CreatedBy`, `CreatedWhere`, `DocumentCreatorUser` /
+  `DocumentStatusUser` on documents, `UserDetail` on work session movements. Printed on the receipt, the cash slip
+  and the Z report («Открыл» / «Закрыл»).
+- Rights come from the user's LogicPOS profile (`sys_userpermissionprofile`, `Granted`):
+  `WORKSESSION_ALL` — shift open / cash in-out / close; `FINANCE_DOCUMENT_CANCEL_DOCUMENT` — returns;
+  `TICKETLIST_DELETE` — removing or decreasing receipt lines. Selling needs no special right.
+  Without the right, a user who has it confirms that one operation with their PIN; the cashier is still recorded
+  as the author. The server checks the rights again, not only the UI.
+- «Блок» locks the POS; it also locks itself after `BackOffice:CashierIdleLockMinutes` (default 15, 0 = never)
+  without activity. Another cashier logging in starts with an empty receipt.
+- Dev tools «Demo: войти + товары» creates «Демо кассир» with PIN `1111` and all POS rights, only if the database
+  has no user with a PIN.
+
 ## Deploy
 
 ```bash

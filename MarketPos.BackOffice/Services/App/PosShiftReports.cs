@@ -25,6 +25,16 @@ public static class PosShiftReports
             rows.Add(Pair("Сформирован", Date(now)));
         }
 
+        if (!string.IsNullOrWhiteSpace(r.OpenedBy))
+        {
+            rows.Add(Pair("Открыл", r.OpenedBy));
+        }
+
+        if (!string.IsNullOrWhiteSpace(r.ClosedBy))
+        {
+            rows.Add(Pair("Закрыл", r.ClosedBy));
+        }
+
         if (!string.IsNullOrWhiteSpace(ofdShiftNumber))
         {
             rows.Add(Pair("Смена ОФД", ofdShiftNumber));
@@ -74,12 +84,13 @@ public static class PosShiftReports
             r.Closed ? "Смена закрыта" : null);
     }
 
-    public static ReportDocument ForCash(string company, string till, decimal amount, bool deposit, decimal inDrawer, string? note, DateTime date)
+    public static ReportDocument ForCash(string company, string till, decimal amount, bool deposit, decimal inDrawer, string? note, DateTime date, string? cashier = null)
     {
         List<ReportRow> rows = new()
         {
             Pair("Касса", till),
             Pair("Дата", Date(date)),
+            Pair("Кассир", cashier ?? "-"),
             Rule(),
             new ReportRow("pair", deposit ? "Внесено" : "Изъято", Money(amount), true),
             Pair("В кассе", Money(inDrawer))

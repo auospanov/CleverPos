@@ -37,7 +37,10 @@ public sealed class XpoDataLayerCache
                 typeof(Xpo.WebPosWorkSessionPeriod),
                 typeof(Xpo.WebPosWorkSessionMovementType),
                 typeof(Xpo.WebPosWorkSessionMovement),
-                typeof(Xpo.WebPosWorkSessionPeriodTotal));
+                typeof(Xpo.WebPosWorkSessionPeriodTotal),
+                typeof(Xpo.WebSysUserProfile),
+                typeof(Xpo.WebSysUserPermissionItem),
+                typeof(Xpo.WebSysUserPermissionProfile));
 
             // Never auto-create/alter POS schema from web — thick client owns migrations/seed.
             IDataStore store = XpoDefault.GetConnectionProvider(cs, AutoCreateOption.SchemaAlreadyExists);

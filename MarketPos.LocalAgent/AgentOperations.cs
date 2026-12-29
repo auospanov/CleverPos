@@ -105,7 +105,8 @@ internal sealed class AgentOperations
         "SIM-0001",
         "123456789",
         "https://consumer.oofd.kz?i=123456789",
-        null);
+        null,
+        "Айгерім Сейітқызы");
 
     /// <summary>Sample receipt in text mode, decoded back from the printer code page (shows '?' for lost chars).</summary>
     public static ReportDocument SampleReport() => new(
@@ -118,6 +119,7 @@ internal sealed class AgentOperations
             new("pair", "Смена №", "12", false),
             new("pair", "Открыта", "29.12.2026 09:00", false),
             new("pair", "Закрыта", "29.12.2026 21:05", false),
+            new("pair", "Кассир", "Айгерім Сейітқызы", false),
             new("line", null, null, false),
             new("pair", "Продажи (148)", "1 254 300.50", false),
             new("pair", "Возвраты (2)", "3 400.00", false),

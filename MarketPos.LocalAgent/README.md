@@ -25,7 +25,7 @@ card terminal and register receipts in Webkassa. No inbound ports are needed in 
 |--------|---------|
 | `Health`, `Printers` | Status, installed printers |
 | `PrintText` | Plain text in the printer code page (ESC/POS) |
-| `PrintReceipt` | Sale / return receipt laid out by the agent: Cyrillic, OFD number, QR, cut |
+| `PrintReceipt` | Sale / return receipt laid out by the agent: Cyrillic, cashier, OFD number, QR, cut |
 | `TerminalPing` | TCP check of the **configured** terminal |
 | `TerminalCharge` / `TerminalCancel` | Card payment / reversal (MVP line protocol `CHARGE|…` → `OK|rrn`) |
 | `TerminalRefund` | Refund of an earlier card payment (`REFUND|amount|cur|origRrn|ref` → `OK|rrn`), never simulated |

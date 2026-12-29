@@ -94,6 +94,11 @@ internal sealed class ReceiptFormatter
         }
 
         b.Line(Pair("Дата", r.Date.ToString("dd.MM.yyyy HH:mm", Inv)));
+        if (!string.IsNullOrWhiteSpace(r.Cashier))
+        {
+            b.Line(Pair("Кассир", r.Cashier));
+        }
+
         b.Line(new string('-', Width));
 
         int n = 1;

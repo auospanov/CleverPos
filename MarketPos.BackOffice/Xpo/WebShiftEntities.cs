@@ -318,6 +318,16 @@ public class WebPosWorkSessionMovement : XPCustomObject
         set => SetPropertyValue(nameof(Description), ref _description, value);
     }
 
+    private WebSysUserDetail? _userDetail;
+
+    /// <summary>Cashier who made the movement.</summary>
+    [Persistent("UserDetail")]
+    public WebSysUserDetail? UserDetail
+    {
+        get => _userDetail;
+        set => SetPropertyValue(nameof(UserDetail), ref _userDetail, value);
+    }
+
     private WebPosTerminal? _terminal;
 
     [Persistent("Terminal")]

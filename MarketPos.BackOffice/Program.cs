@@ -103,6 +103,7 @@ builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<AgentTokenService>();
 builder.Services.AddScoped<LocalAgentClient>();
 builder.Services.AddScoped<OwnerSession>();
+builder.Services.AddScoped<CashierSession>();
 builder.Services.AddSingleton<OwnerTokenValidator>();
 builder.Services.AddSingleton<BusinessClock>();
 
@@ -120,6 +121,7 @@ builder.Services.AddScoped<IReportAppService, ReportAppService>();
 builder.Services.AddScoped<ISaleAppService, SaleAppService>();
 builder.Services.AddScoped<IReturnAppService, ReturnAppService>();
 builder.Services.AddScoped<IShiftAppService, ShiftAppService>();
+builder.Services.AddScoped<ICashierAuthService, CashierAuthService>();
 builder.Services.AddScoped<IDemoSeedAppService, DemoSeedAppService>();
 
 builder.Services.AddRazorComponents()

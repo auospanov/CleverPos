@@ -14,7 +14,7 @@ public interface ISaleAppService
     SaleQuote PrepareSale(SaleRequest request);
 
     /// <summary>Saves the document and moves stock in one transaction, using the quoted prices.</summary>
-    SaleResult CompleteSale(SaleQuote quote, string? paymentReference, Guid terminalOid);
+    SaleResult CompleteSale(SaleQuote quote, string? paymentReference, Guid terminalOid, PosActor actor);
 }
 
 public sealed class SaleAppService : ISaleAppService
@@ -138,7 +138,7 @@ public sealed class SaleAppService : ISaleAppService
             lines.Sum(l => l.Total));
     }
 
-    public SaleResult CompleteSale(SaleQuote quote, string? paymentReference, Guid terminalOid)
+    public SaleResult CompleteSale(SaleQuote quote, string? paymentReference, Guid terminalOid, PosActor actor)
     {
         if (!quote.Ok || quote.Lines.Count == 0)
         {
@@ -149,7 +149,7 @@ public sealed class SaleAppService : ISaleAppService
         {
             try
             {
-                return SaveOnce(quote, paymentReference, terminalOid);
+                return SaveOnce(quote, paymentReference, terminalOid, actor);
             }
             catch (LockingException) when (attempt < MaxSaveAttempts)
             {
@@ -170,10 +170,11 @@ public sealed class SaleAppService : ISaleAppService
         }
     }
 
-    private SaleResult SaveOnce(SaleQuote quote, string? paymentReference, Guid terminalOid)
+    private SaleResult SaveOnce(SaleQuote quote, string? paymentReference, Guid terminalOid, PosActor actor)
     {
         using UnitOfWork uow = new(_xpo.Session.DataLayer);
         DateTime now = _clock.Now;
+        WebSysUserDetail cashier = PosOperatorGate.RequireUser(uow, actor.CashierOid);
         WebPosWorkSessionPeriod shift = ShiftLedger.RequireOpenShift(uow, terminalOid, now);
 
         WebFinWarehouse warehouse = uow.GetObjectByKey<WebFinWarehouse>(quote.WarehouseOid)
@@ -208,6 +209,10 @@ public sealed class SaleAppService : ISaleAppService
             TotalFinal = quote.Total,
             Payed = true,
             PayedDate = now,
+            CreatedBy = cashier,
+            CreatedWhere = shift.Terminal,
+            DocumentCreatorUser = Code30(cashier.CodeInternal),
+            DocumentStatusUser = Code30(cashier.CodeInternal),
             Disabled = false,
             Notes = $"Web POS · {quote.PaymentToken}" +
                     (string.IsNullOrWhiteSpace(paymentReference) ? string.Empty : $" · RRN {paymentReference}") +
@@ -265,13 +270,15 @@ public sealed class SaleAppService : ISaleAppService
             article.Accounting -= line.Quantity;
         }
 
-        ShiftLedger.RecordDocument(uow, shift, master, quote.Total, now);
+        ShiftLedger.RecordDocument(uow, shift, master, quote.Total, now, cashier);
 
         // UnitOfWork commits in one DB transaction; OptimisticLockField catches concurrent stock edits.
         uow.CommitChanges();
 
         return new SaleResult(true, "Sale completed.", master.Oid, docNumber, quote.Total, now, null);
     }
+
+    internal static string? Code30(string? code) => code is { Length: > 30 } ? code[..30] : code;
 
     private static WebFinConfigurationPaymentMethod? ResolvePaymentMethod(Session session, string paymentToken)
     {
