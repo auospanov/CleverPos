@@ -1,0 +1,525 @@
+using System.Text.RegularExpressions;
+using DevExpress.Xpo;
+using DevExpress.Xpo.DB.Exceptions;
+using MarketPos.BackOffice.Xpo;
+
+namespace MarketPos.BackOffice.Services.App;
+
+/// <summary>
+/// Sale returns as LogicPOS credit notes (type NC): <c>DocumentParent</c> points at the sale, every line
+/// carries a <c>fin_documentfinancedetailreference</c> to it, stock goes back to the sale's warehouse.
+/// Already-returned quantity = sum of non-annulled NC lines per article (same rule as LogicPOS desktop).
+/// </summary>
+public interface IReturnAppService
+{
+    IReadOnlyList<ReturnableSaleListItem> FindSales(string? query, int take = 30);
+
+    ReturnableSale? GetSale(Guid saleOid);
+
+    /// <summary>Validates quantities against what is still returnable and prices the return. Writes nothing.</summary>
+    ReturnQuote PrepareReturn(ReturnRequest request);
+
+    /// <summary>Saves the credit note and puts stock back, in one transaction.</summary>
+    ReturnResult CompleteReturn(ReturnQuote quote);
+
+    /// <summary>Annuls a credit note and takes the stock out again (the card refund did not go through).</summary>
+    bool AnnulReturn(Guid returnOid, string reason);
+
+    /// <summary>Appends a note (refund RRN, OFD number) to a document.</summary>
+    void AppendNote(Guid documentOid, string note);
+}
+
+public sealed partial class ReturnAppService : IReturnAppService
+{
+    /// <summary>LogicPOS "Credit Slip" / Nota de Crédito document type.</summary>
+    public static readonly Guid CreditNoteTypeOid = new("fa924162-beed-4f2f-938d-919deafb7d47");
+
+    private static readonly string[] SaleAcronyms = { "FS", "FR", "FT" };
+    private const int MaxSaveAttempts = 3;
+
+    private readonly ScopedXpoSession _xpo;
+    private readonly BusinessClock _clock;
+    private readonly ILogger<ReturnAppService> _logger;
+
+    public ReturnAppService(ScopedXpoSession xpo, BusinessClock clock, ILogger<ReturnAppService> logger)
+    {
+        _xpo = xpo;
+        _clock = clock;
+        _logger = logger;
+    }
+
+    public IReadOnlyList<ReturnableSaleListItem> FindSales(string? query, int take = 30)
+    {
+        using UnitOfWork uow = new(_xpo.Session.DataLayer);
+        IQueryable<WebFinDocumentFinanceMaster> q = uow.Query<WebFinDocumentFinanceMaster>()
+            .Where(d => !d.Disabled &&
+                        d.DocumentStatusStatus != "A" &&
+                        d.DocumentType != null &&
+                        SaleAcronyms.Contains(d.DocumentType.Acronym));
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            string term = query.Trim();
+            q = q.Where(d => d.DocumentNumber.Contains(term));
+        }
+
+        return q.OrderByDescending(d => d.Date)
+            .Take(Math.Clamp(take, 1, 200))
+            .Select(d => new ReturnableSaleListItem(d.Oid, d.DocumentNumber, d.Date, d.TotalFinal,
+                d.PaymentMethod != null ? d.PaymentMethod.Designation : string.Empty))
+            .ToList();
+    }
+
+    public ReturnableSale? GetSale(Guid saleOid)
+    {
+        using UnitOfWork uow = new(_xpo.Session.DataLayer);
+        return LoadSale(uow, saleOid);
+    }
+
+    public ReturnQuote PrepareReturn(ReturnRequest request)
+    {
+        using UnitOfWork uow = new(_xpo.Session.DataLayer);
+        ReturnableSale? sale = LoadSale(uow, request.SaleOid);
+        if (sale == null)
+        {
+            return ReturnQuote.Fail("Продажа не найдена или аннулирована.");
+        }
+
+        string reason = (request.Reason ?? string.Empty).Trim();
+        if (reason.Length == 0)
+        {
+            return ReturnQuote.Fail("Укажите причину возврата.");
+        }
+
+        List<ReturnQuoteLine> lines = new();
+        foreach (IGrouping<Guid, ReturnLineRequest> group in (request.Lines ?? new()).GroupBy(l => l.ArticleOid))
+        {
+            decimal qty = group.Sum(l => l.Quantity);
+            if (qty <= 0)
+            {
+                continue;
+            }
+
+            ReturnableLine? line = sale.Lines.FirstOrDefault(l => l.ArticleOid == group.Key);
+            if (line == null)
+            {
+                return ReturnQuote.Fail("Товара нет в этом чеке.");
+            }
+
+            if (qty > line.RemainingQuantity)
+            {
+                return ReturnQuote.Fail(
+                    $"«{line.Designation}»: можно вернуть не больше {line.RemainingQuantity:0.###} (продано {line.SoldQuantity:0.###}, уже возвращено {line.ReturnedQuantity:0.###}).");
+            }
+
+            // Returning everything that is left → exactly the rest of the money (no rounding drift).
+            decimal total = qty == line.RemainingQuantity
+                ? line.SoldTotal - line.ReturnedTotal
+                : Math.Round(line.UnitPrice * qty, 2, MidpointRounding.AwayFromZero);
+            lines.Add(new ReturnQuoteLine(line.ArticleOid, line.Code, line.Designation, qty, line.UnitPrice, total));
+        }
+
+        if (lines.Count == 0)
+        {
+            return ReturnQuote.Fail("Выберите товары и количество для возврата.");
+        }
+
+        decimal sum = lines.Sum(l => l.Total);
+        if (sum <= 0 || sum > sale.RemainingTotal)
+        {
+            return ReturnQuote.Fail($"Сумма возврата {sum:0.00} больше остатка по чеку {sale.RemainingTotal:0.00}.");
+        }
+
+        return new ReturnQuote(true, "ok", sale, reason.Length > 50 ? reason[..50] : reason, lines, sum);
+    }
+
+    public ReturnResult CompleteReturn(ReturnQuote quote)
+    {
+        if (!quote.Ok || quote.Sale == null || quote.Lines.Count == 0)
+        {
+            return ReturnResult.Fail("Invalid return.");
+        }
+
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return SaveOnce(quote);
+            }
+            catch (LockingException) when (attempt < MaxSaveAttempts)
+            {
+                _logger.LogInformation("Sale or stock changed concurrently, retrying return (attempt {Attempt})", attempt + 1);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return ReturnResult.Fail(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Return save failed");
+                return ReturnResult.Fail(ex is LockingException
+                    ? "Чек или остатки изменились на другой кассе, попробуйте ещё раз."
+                    : ex.Message);
+            }
+        }
+    }
+
+    public bool AnnulReturn(Guid returnOid, string reason)
+    {
+        for (int attempt = 1; attempt <= MaxSaveAttempts; attempt++)
+        {
+            try
+            {
+                using UnitOfWork uow = new(_xpo.Session.DataLayer);
+                WebFinDocumentFinanceMaster? nc = uow.GetObjectByKey<WebFinDocumentFinanceMaster>(returnOid);
+                if (nc == null)
+                {
+                    return false;
+                }
+
+                if (nc.DocumentStatusStatus == "A")
+                {
+                    return true;
+                }
+
+                DateTime now = _clock.Now;
+                nc.DocumentStatusStatus = "A";
+                nc.DocumentStatusReason = Truncate(reason, 50);
+                nc.DocumentStatusDate = now.ToString("yyyy-MM-ddTHH:mm:ss");
+                nc.UpdatedAt = now;
+                nc.Notes = AppendLine(nc.Notes, "Аннулирован: " + reason);
+
+                foreach (WebFinDocumentFinanceDetail d in uow.Query<WebFinDocumentFinanceDetail>()
+                             .Where(d => d.DocumentMaster != null && d.DocumentMaster.Oid == returnOid && d.Article != null)
+                             .ToList())
+                {
+                    MoveStock(uow, d.Article!, ParseWarehouse(uow, d.Warehouse), -d.Quantity);
+                }
+
+                uow.CommitChanges();
+                return true;
+            }
+            catch (LockingException) when (attempt < MaxSaveAttempts)
+            {
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Annul of return {Oid} failed", returnOid);
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    public void AppendNote(Guid documentOid, string note)
+    {
+        try
+        {
+            using UnitOfWork uow = new(_xpo.Session.DataLayer);
+            WebFinDocumentFinanceMaster? doc = uow.GetObjectByKey<WebFinDocumentFinanceMaster>(documentOid);
+            if (doc == null)
+            {
+                return;
+            }
+
+            doc.Notes = AppendLine(doc.Notes, note);
+            uow.CommitChanges();
+        }
+        catch (Exception ex)
+        {
+            // Notes are informational; the document itself is already saved.
+            _logger.LogWarning(ex, "Could not append note to document {Oid}", documentOid);
+        }
+    }
+
+    private ReturnResult SaveOnce(ReturnQuote quote)
+    {
+        using UnitOfWork uow = new(_xpo.Session.DataLayer);
+
+        // Re-check inside the transaction: another till may have returned the same items meanwhile.
+        ReturnableSale fresh = LoadSale(uow, quote.Sale!.SaleOid)
+                               ?? throw new InvalidOperationException("Продажа не найдена или аннулирована.");
+        foreach (ReturnQuoteLine line in quote.Lines)
+        {
+            ReturnableLine? sold = fresh.Lines.FirstOrDefault(l => l.ArticleOid == line.ArticleOid);
+            if (sold == null || line.Quantity > sold.RemainingQuantity)
+            {
+                throw new InvalidOperationException($"«{line.Designation}» уже возвращён (другой кассой). Обновите чек.");
+            }
+        }
+
+        WebFinDocumentFinanceMaster sale = uow.GetObjectByKey<WebFinDocumentFinanceMaster>(fresh.SaleOid)!;
+        WebFinDocumentFinanceType ncType = EnsureCreditNoteType(uow);
+        WebFinWarehouse? warehouse = fresh.WarehouseOid is Guid wid ? uow.GetObjectByKey<WebFinWarehouse>(wid) : null;
+        warehouse ??= uow.Query<WebFinWarehouse>().Where(w => !w.Disabled).OrderByDescending(w => w.IsDefault).FirstOrDefault();
+
+        DateTime now = _clock.Now;
+        string number = $"WEB-NC-{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+
+        WebFinDocumentFinanceMaster nc = new(uow)
+        {
+            Oid = Guid.NewGuid(),
+            CreatedAt = now,
+            Date = now,
+            DocumentDate = now.ToString("yyyy-MM-dd"),
+            SystemEntryDate = now.ToString("yyyy-MM-ddTHH:mm:ss"),
+            DocumentNumber = number,
+            DocumentStatusStatus = "N",
+            DocumentType = ncType,
+            DocumentParent = sale,
+            PaymentMethod = sale.PaymentMethod,
+            Currency = sale.Currency,
+            EntityName = sale.EntityName,
+            EntityFiscalNumber = sale.EntityFiscalNumber,
+            TotalNet = quote.Total,
+            TotalTax = 0m,
+            TotalGross = quote.Total,
+            TotalFinal = quote.Total,
+            Payed = true,
+            PayedDate = now,
+            Disabled = false,
+            // LogicPOS shows the reason from Notes on credit notes.
+            Notes = $"{quote.Reason} · возврат по {sale.DocumentNumber} · Web POS"
+        };
+
+        uint ord = 1;
+        foreach (ReturnQuoteLine line in quote.Lines)
+        {
+            WebFinArticle article = uow.GetObjectByKey<WebFinArticle>(line.ArticleOid)
+                                    ?? throw new InvalidOperationException($"Товар {line.Code} не найден.");
+
+            WebFinDocumentFinanceDetail detail = new(uow)
+            {
+                Oid = Guid.NewGuid(),
+                CreatedAt = now,
+                Ord = ord++,
+                Code = article.Code,
+                Designation = line.Designation,
+                Quantity = line.Quantity,
+                Price = line.UnitPrice,
+                Vat = 0m,
+                TotalNet = line.Total,
+                TotalGross = line.Total,
+                TotalFinal = line.Total,
+                DocumentMaster = nc,
+                Article = article,
+                Warehouse = warehouse?.Oid.ToString(),
+                Disabled = false
+            };
+
+            _ = new WebFinDocumentFinanceDetailReference(uow)
+            {
+                Oid = Guid.NewGuid(),
+                CreatedAt = now,
+                Ord = 0,
+                DocumentMaster = sale,
+                DocumentDetail = detail,
+                Reference = sale.DocumentNumber,
+                Reason = quote.Reason,
+                Disabled = false
+            };
+
+            MoveStock(uow, article, warehouse, line.Quantity);
+        }
+
+        // Touch the sale so two tills returning the same receipt at once hit OptimisticLockField.
+        sale.UpdatedAt = now;
+        uow.CommitChanges();
+
+        return new ReturnResult(true, "Возврат оформлен.", nc.Oid, number, now, quote.Total, null);
+    }
+
+    private static ReturnableSale? LoadSale(UnitOfWork uow, Guid saleOid)
+    {
+        WebFinDocumentFinanceMaster? sale = uow.GetObjectByKey<WebFinDocumentFinanceMaster>(saleOid);
+        if (sale == null || sale.Disabled || sale.DocumentStatusStatus == "A" ||
+            sale.DocumentType == null || !SaleAcronyms.Contains(sale.DocumentType.Acronym))
+        {
+            return null;
+        }
+
+        List<WebFinDocumentFinanceDetail> soldDetails = uow.Query<WebFinDocumentFinanceDetail>()
+            .Where(d => d.DocumentMaster != null && d.DocumentMaster.Oid == saleOid && !d.Disabled && d.Article != null)
+            .ToList();
+
+        // Non-annulled credit notes of this sale (web or desktop).
+        List<WebFinDocumentFinanceDetail> returnedDetails = uow.Query<WebFinDocumentFinanceDetail>()
+            .Where(d => d.DocumentMaster != null &&
+                        d.DocumentMaster.DocumentParent != null &&
+                        d.DocumentMaster.DocumentParent.Oid == saleOid &&
+                        d.DocumentMaster.DocumentStatusStatus != "A" &&
+                        !d.DocumentMaster.Disabled &&
+                        d.DocumentMaster.DocumentType != null &&
+                        d.DocumentMaster.DocumentType.Oid == CreditNoteTypeOid &&
+                        !d.Disabled &&
+                        d.Article != null)
+            .ToList();
+
+        Dictionary<Guid, (decimal Qty, decimal Total)> returned = returnedDetails
+            .GroupBy(d => d.Article!.Oid)
+            .ToDictionary(g => g.Key, g => (g.Sum(d => d.Quantity), g.Sum(d => d.TotalFinal)));
+
+        List<ReturnableLine> lines = soldDetails
+            .GroupBy(d => d.Article!.Oid)
+            .Select(g =>
+            {
+                decimal qty = g.Sum(d => d.Quantity);
+                decimal total = g.Sum(d => d.TotalFinal);
+                (decimal rq, decimal rt) = returned.TryGetValue(g.Key, out var r) ? r : (0m, 0m);
+                WebFinDocumentFinanceDetail first = g.OrderBy(d => d.Ord).First();
+                // Unit price after discounts, from what the customer actually paid for the line.
+                decimal unit = qty > 0 ? Math.Round(total / qty, 2, MidpointRounding.AwayFromZero) : first.Price;
+                return new ReturnableLine(g.Key, first.Code, first.Designation, qty, total, unit, rq, rt);
+            })
+            .Where(l => l.SoldQuantity > 0)
+            .OrderBy(l => l.Designation)
+            .ToList();
+
+        Guid? warehouseOid = soldDetails
+            .Select(d => Guid.TryParse(d.Warehouse, out Guid w) ? w : (Guid?)null)
+            .FirstOrDefault(w => w != null);
+
+        string token = sale.PaymentMethod?.Token?.ToUpperInvariant() ?? "MONEY";
+        bool isCard = token is "CARD" or "DEBIT" or "CREDIT" or "MB" or "TPA";
+        Match rrn = RrnRegex().Match(sale.Notes ?? string.Empty);
+
+        return new ReturnableSale(
+            sale.Oid,
+            sale.DocumentNumber,
+            sale.Date,
+            sale.TotalFinal,
+            sale.TotalFinal - returnedDetails.Sum(d => d.TotalFinal),
+            sale.PaymentMethod?.Designation ?? token,
+            isCard,
+            rrn.Success ? rrn.Groups[1].Value : null,
+            warehouseOid,
+            lines);
+    }
+
+    private static WebFinDocumentFinanceType EnsureCreditNoteType(UnitOfWork uow)
+    {
+        WebFinDocumentFinanceType? nc = uow.GetObjectByKey<WebFinDocumentFinanceType>(CreditNoteTypeOid);
+        if (nc != null)
+        {
+            return nc;
+        }
+
+        if (uow.Query<WebFinDocumentFinanceType>().Any(t => t.Acronym == "NC"))
+        {
+            // A credit-note type with another Oid would hide returns from LogicPOS desktop logic.
+            throw new InvalidOperationException("В базе тип документа NC с нестандартным Oid — возвраты отключены, обратитесь в поддержку.");
+        }
+
+        // Web-provisioned databases may lack LogicPOS seed data: create the standard type.
+        return new WebFinDocumentFinanceType(uow)
+        {
+            Oid = CreditNoteTypeOid,
+            Acronym = "NC",
+            Designation = "Credit Slip"
+        };
+    }
+
+    private static void MoveStock(UnitOfWork uow, WebFinArticle article, WebFinWarehouse? warehouse, decimal delta)
+    {
+        if (warehouse != null)
+        {
+            WebFinArticleWarehouse? stock = uow.Query<WebFinArticleWarehouse>()
+                .FirstOrDefault(s => !s.Disabled && s.Article != null && s.Warehouse != null &&
+                                     s.Article.Oid == article.Oid && s.Warehouse.Oid == warehouse.Oid);
+            if (stock != null)
+            {
+                stock.Quantity += delta;
+            }
+            else
+            {
+                _ = new WebFinArticleWarehouse(uow)
+                {
+                    Oid = Guid.NewGuid(),
+                    Article = article,
+                    Warehouse = warehouse,
+                    Quantity = delta,
+                    Disabled = false
+                };
+            }
+        }
+
+        article.Accounting += delta;
+    }
+
+    private static WebFinWarehouse? ParseWarehouse(UnitOfWork uow, string? value) =>
+        Guid.TryParse(value, out Guid oid) ? uow.GetObjectByKey<WebFinWarehouse>(oid) : null;
+
+    private static string AppendLine(string? notes, string line) =>
+        string.IsNullOrWhiteSpace(notes) ? line : notes + " · " + line;
+
+    private static string Truncate(string s, int max) => s.Length > max ? s[..max] : s;
+
+    [GeneratedRegex(@"RRN\s+(\S+)")]
+    private static partial Regex RrnRegex();
+}
+
+public sealed record ReturnableSaleListItem(Guid Oid, string DocumentNumber, DateTime Date, decimal Total, string Payment);
+
+public sealed record ReturnableLine(
+    Guid ArticleOid,
+    string Code,
+    string Designation,
+    decimal SoldQuantity,
+    decimal SoldTotal,
+    decimal UnitPrice,
+    decimal ReturnedQuantity,
+    decimal ReturnedTotal)
+{
+    public decimal RemainingQuantity => Math.Max(0, SoldQuantity - ReturnedQuantity);
+}
+
+public sealed record ReturnableSale(
+    Guid SaleOid,
+    string DocumentNumber,
+    DateTime Date,
+    decimal Total,
+    decimal RemainingTotal,
+    string PaymentLabel,
+    bool IsCard,
+    string? Rrn,
+    Guid? WarehouseOid,
+    IReadOnlyList<ReturnableLine> Lines);
+
+public sealed class ReturnLineRequest
+{
+    public Guid ArticleOid { get; set; }
+    public decimal Quantity { get; set; }
+}
+
+public sealed class ReturnRequest
+{
+    public Guid SaleOid { get; set; }
+    public string? Reason { get; set; }
+    public List<ReturnLineRequest> Lines { get; set; } = new();
+}
+
+public sealed record ReturnQuoteLine(Guid ArticleOid, string Code, string Designation, decimal Quantity, decimal UnitPrice, decimal Total);
+
+public sealed record ReturnQuote(
+    bool Ok,
+    string Message,
+    ReturnableSale? Sale,
+    string Reason,
+    IReadOnlyList<ReturnQuoteLine> Lines,
+    decimal Total)
+{
+    public static ReturnQuote Fail(string message) =>
+        new(false, message, null, string.Empty, Array.Empty<ReturnQuoteLine>(), 0m);
+}
+
+public sealed record ReturnResult(
+    bool Ok,
+    string Message,
+    Guid? ReturnOid,
+    string? DocumentNumber,
+    DateTime Date,
+    decimal Total,
+    string? Error)
+{
+    public static ReturnResult Fail(string message) => new(false, message, null, null, default, 0m, message);
+}

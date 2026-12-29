@@ -28,6 +28,7 @@ public sealed class XpoDataLayerCache
                 typeof(Xpo.WebFinDocumentFinanceType),
                 typeof(Xpo.WebFinDocumentFinanceMaster),
                 typeof(Xpo.WebFinDocumentFinanceDetail),
+                typeof(Xpo.WebFinDocumentFinanceDetailReference),
                 typeof(Xpo.WebSysUserDetail),
                 typeof(Xpo.WebCfgPreferenceParameter),
                 typeof(Xpo.WebFinConfigurationPaymentMethod),

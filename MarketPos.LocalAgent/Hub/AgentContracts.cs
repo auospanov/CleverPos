@@ -12,6 +12,8 @@ public static class AgentMethods
     public const string TerminalPing = "TerminalPing";
     public const string TerminalCharge = "TerminalCharge";
     public const string TerminalCancel = "TerminalCancel";
+    public const string TerminalRefund = "TerminalRefund";
+    public const string PrintReceipt = "PrintReceipt";
     public const string FiscalSale = "FiscalSale";
     public const string FiscalReturn = "FiscalReturn";
 }
@@ -43,3 +45,27 @@ public sealed record FiscalRequest(string DocumentNumber, string PaymentType, de
 
 /// <param name="Skipped">Fiscalization is disabled on the agent — no receipt was registered.</param>
 public sealed record FiscalResult(bool Ok, bool Skipped, string? Message, string? FiscalNumber, string? QrUrl);
+
+/// <summary>Refund (part of) an earlier card payment — a new operation, unlike a same-day cancel.</summary>
+public sealed record TerminalRefundRequest(decimal Amount, string Currency, string? OriginalRrn, string? Reference);
+
+public sealed record ReceiptLine(string Name, decimal Quantity, decimal Price, decimal Total);
+
+/// <summary>Receipt content; the agent lays it out for the printer (width, code page, QR).</summary>
+/// <param name="FiscalNote">Shown when the receipt was not registered with the OFD.</param>
+public sealed record ReceiptDocument(
+    string Title,
+    string? Subtitle,
+    string DocumentNumber,
+    DateTime Date,
+    bool IsReturn,
+    string? ParentDocumentNumber,
+    List<ReceiptLine> Lines,
+    decimal Total,
+    string PaymentLabel,
+    string? Rrn,
+    string? FiscalNumber,
+    string? FiscalQrUrl,
+    string? FiscalNote);
+
+public sealed record PrintReceiptRequest(string? PrinterName, ReceiptDocument Receipt);

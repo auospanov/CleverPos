@@ -98,7 +98,10 @@ internal sealed class AgentHubConnection : BackgroundService
         connection.On(AgentMethods.Health, () => _ops.Health());
         connection.On(AgentMethods.Printers, () => _ops.Printers());
         connection.On<PrintTextRequest, PrintResult>(AgentMethods.PrintText, req => _ops.PrintText(req));
+        connection.On<PrintReceiptRequest, PrintResult>(AgentMethods.PrintReceipt, req => _ops.PrintReceipt(req));
         connection.On(AgentMethods.TerminalPing, () => _ops.PingTerminalAsync(CancellationToken.None));
+        connection.On<TerminalRefundRequest, TerminalChargeResult>(
+            AgentMethods.TerminalRefund, req => _ops.RefundAsync(req, CancellationToken.None));
         connection.On<TerminalChargeRequest, TerminalChargeResult>(
             AgentMethods.TerminalCharge, req => _ops.ChargeAsync(req, CancellationToken.None));
         connection.On<TerminalCancelRequest, TerminalCancelResult>(

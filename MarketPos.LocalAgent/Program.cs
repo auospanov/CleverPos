@@ -33,6 +33,16 @@ app.MapPost("/print/text", (PrintTextRequest body, AgentOperations ops) =>
     return r.Ok ? Results.Ok(r) : Results.Problem(r.Message, statusCode: 500);
 });
 
+// Sample receipt with Cyrillic/Kazakh text, QR and cut — to tune Printing:CodePage/EscPosCodeTable/Width.
+app.MapPost("/print/sample", (string? printer, AgentOperations ops) =>
+{
+    PrintResult r = ops.PrintReceipt(new PrintReceiptRequest(printer, AgentOperations.SampleReceipt()));
+    return r.Ok ? Results.Ok(r) : Results.Problem(r.Message, statusCode: 500);
+});
+
+// Layout preview without a printer: the sample receipt as text, after code-page round trip.
+app.MapGet("/print/preview", (AgentOperations ops) => Results.Text(ops.PreviewSample(), "text/plain; charset=utf-8"));
+
 app.MapPost("/terminal/ping", async (AgentOperations ops, CancellationToken ct) =>
     Results.Ok(await ops.PingTerminalAsync(ct).ConfigureAwait(false)));
 

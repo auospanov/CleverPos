@@ -1,0 +1,291 @@
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.Agents
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IReturnAppService Returns
+@inject LocalAgentClient Agent
+
+<div class="pos-return">
+    <header class="pos-top">
+        <strong>Возврат</strong>
+        <input class="form-control form-control-sm" style="max-width:260px" placeholder="Номер чека" @bind="_query" @bind:event="oninput" @onkeydown="OnSearchKey" disabled="@_busy" />
+        <button class="btn btn-sm btn-outline-secondary" @onclick="Search" disabled="@_busy">Найти</button>
+        <span class="pos-agent @(Agent.IsOnline ? "ok" : "bad")">@(Agent.IsOnline ? $"Агент: {Agent.Current!.DeviceName}" : "Агент off")</span>
+        <button class="btn btn-sm btn-link ms-auto" @onclick="OnExit" disabled="@_busy">← К продаже</button>
+    </header>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_warning))
+    {
+        <div class="alert alert-warning">@_warning</div>
+    }
+    @if (!string.IsNullOrEmpty(_status))
+    {
+        <div class="alert alert-success">@_status</div>
+    }
+
+    @if (_sale == null)
+    {
+        <table class="table table-sm table-hover">
+            <thead><tr><th>Чек</th><th>Дата</th><th>Оплата</th><th class="text-end">Сумма</th><th></th></tr></thead>
+            <tbody>
+            @foreach (ReturnableSaleListItem s in _sales)
+            {
+                <tr>
+                    <td>@s.DocumentNumber</td>
+                    <td>@s.Date.ToString("dd.MM.yyyy HH:mm")</td>
+                    <td>@s.Payment</td>
+                    <td class="text-end">@s.Total.ToString("0.00")</td>
+                    <td><button class="btn btn-sm btn-outline-primary" @onclick="() => Open(s.Oid)" disabled="@_busy">Выбрать</button></td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        @if (_sales.Count == 0)
+        {
+            <p class="text-muted">Чеков не найдено.</p>
+        }
+    }
+    else
+    {
+        <div class="mb-2">
+            <strong>@_sale.DocumentNumber</strong> · @_sale.Date.ToString("dd.MM.yyyy HH:mm") · @_sale.PaymentLabel ·
+            сумма @_sale.Total.ToString("0.00"), можно вернуть ещё @_sale.RemainingTotal.ToString("0.00")
+            <button class="btn btn-sm btn-link" @onclick="CloseSale" disabled="@_busy">другой чек</button>
+        </div>
+
+        <table class="table table-sm">
+            <thead><tr><th>Товар</th><th class="text-end">Цена</th><th class="text-end">Продано</th><th class="text-end">Возвращено</th><th style="width:140px">Вернуть</th><th class="text-end">Сумма</th></tr></thead>
+            <tbody>
+            @foreach (ReturnableLine line in _sale.Lines)
+            {
+                <tr class="@(line.RemainingQuantity == 0 ? "text-muted" : null)">
+                    <td>@line.Designation</td>
+                    <td class="text-end">@line.UnitPrice.ToString("0.00")</td>
+                    <td class="text-end">@line.SoldQuantity.ToString("0.###")</td>
+                    <td class="text-end">@line.ReturnedQuantity.ToString("0.###")</td>
+                    <td>
+                        <input type="number" class="form-control form-control-sm" min="0" max="@line.RemainingQuantity" step="any"
+                               value="@_qty[line.ArticleOid].ToString(System.Globalization.CultureInfo.InvariantCulture)" @onchange="e => SetQty(line, e.Value)" disabled="@(_busy || line.RemainingQuantity == 0)" />
+                    </td>
+                    <td class="text-end">@LineTotal(line).ToString("0.00")</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+            <button class="btn btn-sm btn-outline-secondary" @onclick="ReturnAll" disabled="@_busy">Вернуть всё</button>
+            <input class="form-control form-control-sm" style="max-width:320px" maxlength="50" placeholder="Причина возврата (обязательно)" @bind="_reason" @bind:event="oninput" disabled="@_busy" />
+            <strong class="ms-auto">К возврату: @ReturnTotal.ToString("0.00")</strong>
+            <button class="btn btn-danger" @onclick="ReturnAsync" disabled="@(!CanSubmit)">
+                @(_sale.IsCard ? "Вернуть на карту" : "Вернуть наличными")
+            </button>
+        </div>
+        @if (_sale.IsCard && !Agent.IsOnline)
+        {
+            <div class="text-danger mt-1">Продажа по карте: для возврата нужен подключённый агент с терминалом.</div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public EventCallback OnExit { get; set; }
+
+    private string _query = string.Empty;
+    private string _reason = string.Empty;
+    private bool _busy;
+    private string? _error;
+    private string? _warning;
+    private string? _status;
+    private List<ReturnableSaleListItem> _sales = new();
+    private ReturnableSale? _sale;
+    private readonly Dictionary<Guid, decimal> _qty = new();
+
+    private decimal ReturnTotal => _sale?.Lines.Sum(LineTotal) ?? 0m;
+
+    private bool CanSubmit =>
+        !_busy && _sale != null && ReturnTotal > 0 && !string.IsNullOrWhiteSpace(_reason) &&
+        (!_sale.IsCard || Agent.IsOnline);
+
+    protected override void OnInitialized() => Search();
+
+    private void OnSearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            Search();
+            if (_sales.Count == 1)
+            {
+                Open(_sales[0].Oid);
+            }
+        }
+    }
+
+    private void Search()
+    {
+        _error = null;
+        try
+        {
+            _sales = Returns.FindSales(_query).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void Open(Guid saleOid)
+    {
+        _error = null;
+        _warning = null;
+        _status = null;
+        _sale = Returns.GetSale(saleOid);
+        _qty.Clear();
+        if (_sale == null)
+        {
+            _error = "Чек не найден или аннулирован.";
+            return;
+        }
+
+        foreach (ReturnableLine l in _sale.Lines)
+        {
+            _qty[l.ArticleOid] = 0m;
+        }
+    }
+
+    private void CloseSale()
+    {
+        _sale = null;
+        _reason = string.Empty;
+        Search();
+    }
+
+    private void SetQty(ReturnableLine line, object? value)
+    {
+        decimal q = decimal.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)?.Replace(',', '.'),
+            System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out decimal v) ? v : 0m;
+        _qty[line.ArticleOid] = Math.Clamp(q, 0m, line.RemainingQuantity);
+    }
+
+    private void ReturnAll()
+    {
+        if (_sale == null)
+        {
+            return;
+        }
+
+        foreach (ReturnableLine l in _sale.Lines)
+        {
+            _qty[l.ArticleOid] = l.RemainingQuantity;
+        }
+    }
+
+    // Preview only; the server re-prices in PrepareReturn.
+    private decimal LineTotal(ReturnableLine line)
+    {
+        decimal q = _qty.TryGetValue(line.ArticleOid, out decimal v) ? v : 0m;
+        if (q <= 0)
+        {
+            return 0m;
+        }
+
+        return q == line.RemainingQuantity
+            ? line.SoldTotal - line.ReturnedTotal
+            : Math.Round(line.UnitPrice * q, 2, MidpointRounding.AwayFromZero);
+    }
+
+    /// <summary>
+    /// Save credit note + stock back → (card) refund on the terminal; if the refund fails, annul the credit
+    /// note so stock and books match the money → OFD return → print.
+    /// </summary>
+    private async Task ReturnAsync()
+    {
+        if (!CanSubmit || _sale == null)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _warning = null;
+        _status = null;
+        try
+        {
+            ReturnQuote quote = Returns.PrepareReturn(new ReturnRequest
+            {
+                SaleOid = _sale.SaleOid,
+                Reason = _reason,
+                Lines = _qty.Where(kv => kv.Value > 0)
+                    .Select(kv => new ReturnLineRequest { ArticleOid = kv.Key, Quantity = kv.Value })
+                    .ToList()
+            });
+            if (!quote.Ok)
+            {
+                _error = quote.Message;
+                return;
+            }
+
+            ReturnResult result = Returns.CompleteReturn(quote);
+            if (!result.Ok)
+            {
+                _error = "Возврат не сохранён: " + result.Message;
+                return;
+            }
+
+            string? refundRrn = null;
+            if (quote.Sale!.IsCard)
+            {
+                TerminalChargeResult refund = await Agent.RefundTerminalAsync(
+                    quote.Total, "KZT", quote.Sale.Rrn, result.DocumentNumber, CancellationToken.None);
+                if (!refund.Ok)
+                {
+                    bool annulled = Returns.AnnulReturn(result.ReturnOid!.Value, "Возврат на карту не прошёл");
+                    _error = $"Возврат на карту не прошёл: {refund.Message}. " + (annulled
+                        ? "Документ возврата аннулирован, остатки восстановлены — деньги клиенту не возвращены."
+                        : $"ВНИМАНИЕ: не удалось аннулировать возврат {result.DocumentNumber} — аннулируйте его в офисе.");
+                    return;
+                }
+
+                refundRrn = refund.Rrn;
+                Returns.AppendNote(result.ReturnOid!.Value, $"RRN {refund.Rrn}");
+                if (refund.Simulated)
+                {
+                    _warning = "Возврат на карту СИМУЛИРОВАН (dev-режим агента).";
+                }
+            }
+
+            (FiscalResult fiscal, List<string> notes) = await PosReceipts.FiscalizeAndPrintAsync(
+                Agent,
+                PosReceipts.FiscalForReturn(quote, result),
+                isReturn: true,
+                f => PosReceipts.ForReturn(Tenant.CompanyName ?? "MarketPos", quote, result, refundRrn, f),
+                note => Returns.AppendNote(result.ReturnOid!.Value, note),
+                CancellationToken.None);
+
+            _status = $"{result.Message} {result.DocumentNumber} на {quote.Total:0.00}" +
+                      (PosReceipts.FiscalNumberOf(fiscal) is string fn ? $" · ОФД {fn}" : string.Empty);
+            if (notes.Count > 0)
+            {
+                _warning = string.Join(" ", new[] { _warning }.Concat(notes).Where(s => !string.IsNullOrEmpty(s)));
+            }
+
+            // Refresh: shows what is still returnable on this receipt (Open clears messages).
+            (string? status, string? warning) = (_status, _warning);
+            Open(quote.Sale.SaleOid);
+            (_status, _warning) = (status, warning);
+            _reason = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

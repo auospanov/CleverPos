@@ -24,14 +24,33 @@ card terminal and register receipts in Webkassa. No inbound ports are needed in 
 | Method | Purpose |
 |--------|---------|
 | `Health`, `Printers` | Status, installed printers |
-| `PrintText` | RAW ASCII to printer |
+| `PrintText` | Plain text in the printer code page (ESC/POS) |
+| `PrintReceipt` | Sale / return receipt laid out by the agent: Cyrillic, OFD number, QR, cut |
 | `TerminalPing` | TCP check of the **configured** terminal |
 | `TerminalCharge` / `TerminalCancel` | Card payment / reversal (MVP line protocol `CHARGE|…` → `OK|rrn`) |
+| `TerminalRefund` | Refund of an earlier card payment (`REFUND|amount|cur|origRrn|ref` → `OK|rrn`), never simulated |
 | `FiscalSale` / `FiscalReturn` | Webkassa check with real positions and payment type |
 
 ## Local diagnostics HTTP (loopback only)
 
-`http://127.0.0.1:5179`: `GET /health`, `GET /printers`, `POST /print/text`, `POST /terminal/ping`.
+`http://127.0.0.1:5179`: `GET /health`, `GET /printers`, `POST /print/text`, `POST /print/sample?printer=…` (test receipt),
+`GET /print/preview` (receipt layout as text, without a printer), `POST /terminal/ping`.
 No CORS, `AllowedHosts` = localhost. Payments and fiscal calls are **not** exposed over HTTP.
 
 `SimulateTerminalSuccess` works only with `ASPNETCORE_ENVIRONMENT=Development`.
+
+## Receipt printer
+
+`LocalAgent:Printing` in `appsettings.json`:
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `Mode` | `escpos` | `escpos` for thermal printers; `text` sends plain lines without control codes |
+| `CodePage` | `866` | Code page the text is encoded in (DOS Cyrillic) |
+| `EscPosCodeTable` | `17` | `ESC t n` that selects the same page in the printer (PC866 on Epson; check the printer's self-test page) |
+| `Width` | `32` | Characters per line: 32 for 58 mm, 48 for 80 mm |
+| `Cut`, `PrintQr`, `FeedLines` | `true`, `true`, `4` | Paper cut, OFD QR code, blank lines before the cut |
+
+Kazakh letters missing from CP866 (ә, қ, ө …) are printed as the nearest Russian letter.
+If Cyrillic prints as garbage, print the self-test page, find the PC866 table number and set `EscPosCodeTable`;
+use `POST /print/sample` to check.

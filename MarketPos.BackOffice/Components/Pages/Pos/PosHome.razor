@@ -11,6 +11,7 @@
 @inject CompanyConnectionResolver Resolver
 @inject OwnerSession Owner
 @inject ISaleAppService SaleService
+@inject IReturnAppService Returns
 @inject IDemoSeedAppService DemoSeed
 @inject LocalAgentClient Agent
 @inject AgentRegistry Registry
@@ -58,6 +59,10 @@
             <a class="btn btn-link" href="/office/company">Офис</a>
         </div>
     </div>
+}
+else if (_returnMode)
+{
+    <PosReturnPanel OnExit="() => _returnMode = false" />
 }
 else
 {
@@ -131,6 +136,7 @@ else
                 <button class="btn btn-success btn-lg" disabled="@(_busy || _cart.Count == 0)" @onclick="PayCashAsync">Нал</button>
                 <button class="btn btn-primary btn-lg" disabled="@(_busy || _cart.Count == 0 || !Agent.IsOnline)" @onclick="PayCardAsync">Карта</button>
             </div>
+            <button class="btn btn-outline-danger mt-2" @onclick="() => _returnMode = true" disabled="@_busy">Возврат</button>
             <button class="btn btn-link" @onclick="ClearCompany" disabled="@_busy">Сменить компанию</button>
             <a class="btn btn-link" href="/office">Офис</a>
         </aside>
@@ -143,6 +149,7 @@ else
     private string? _status;
     private string? _banner;
     private bool _busy;
+    private bool _returnMode;
     private string _query = string.Empty;
     private string _warehouseOidText = string.Empty;
     private Guid _warehouseOid;
@@ -384,30 +391,17 @@ else
                 return;
             }
 
-            // 4. Print + fiscalize. The sale is already recorded; failures here are warnings.
-            List<string> notes = new();
-            if (Agent.IsOnline && !string.IsNullOrWhiteSpace(result.ReceiptText))
-            {
-                PrintResult print = await Agent.PrintTextAsync(null, result.ReceiptText, CancellationToken.None);
-                if (!print.Ok)
-                {
-                    notes.Add("Печать: " + print.Message);
-                }
-            }
-
-            FiscalResult fiscal = await Agent.FiscalSaleAsync(
-                new FiscalRequest(
-                    result.DocumentNumber ?? string.Empty,
-                    quote.IsCard ? "card" : "cash",
-                    quote.Total,
-                    quote.Lines.Select(l => new FiscalLine(l.Designation, l.Quantity, l.Price, l.Total, 0m)).ToList()),
+            // 4. OFD, then print with the fiscal number. The sale is already recorded; failures here are warnings.
+            (FiscalResult fiscal, List<string> notes) = await PosReceipts.FiscalizeAndPrintAsync(
+                Agent,
+                PosReceipts.FiscalForSale(quote, result),
+                isReturn: false,
+                f => PosReceipts.ForSale(Tenant.CompanyName ?? "MarketPos", quote, result, rrn, f),
+                note => Returns.AppendNote(result.DocumentOid!.Value, note),
                 CancellationToken.None);
-            if (!fiscal.Ok || fiscal.Skipped)
-            {
-                notes.Add($"Чек НЕ фискализирован: {fiscal.Message}");
-            }
 
-            _status = $"{result.Message} {result.DocumentNumber}" + (fiscal.Ok && !fiscal.Skipped ? $" · ОФД {fiscal.FiscalNumber}" : string.Empty);
+            _status = $"{result.Message} {result.DocumentNumber}" +
+                      (PosReceipts.FiscalNumberOf(fiscal) is string fn ? $" · ОФД {fn}" : string.Empty);
             if (notes.Count > 0)
             {
                 _warning = string.Join(" ", new[] { _warning }.Concat(notes).Where(s => !string.IsNullOrEmpty(s)));
@@ -439,6 +433,7 @@ else
 
     private void ClearCompany()
     {
+        _returnMode = false;
         Tenant.Clear();
         _cart.Clear();
         _articles.Clear();

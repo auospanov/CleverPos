@@ -191,6 +191,43 @@ public class WebFinDocumentFinanceMaster : XPCustomObject
         set => SetPropertyValue(nameof(PaymentMethod), ref _paymentMethod, value);
     }
 
+
+    private WebFinDocumentFinanceMaster? _documentParent;
+
+    /// <summary>Source document (e.g. the sale a credit note returns).</summary>
+    [Persistent("DocumentParent")]
+    public WebFinDocumentFinanceMaster? DocumentParent
+    {
+        get => _documentParent;
+        set => SetPropertyValue(nameof(DocumentParent), ref _documentParent, value);
+    }
+
+    private string? _documentStatusReason;
+
+    [Size(50)]
+    public string? DocumentStatusReason
+    {
+        get => _documentStatusReason;
+        set => SetPropertyValue(nameof(DocumentStatusReason), ref _documentStatusReason, value);
+    }
+
+    private string? _documentStatusDate;
+
+    [Size(19)]
+    public string? DocumentStatusDate
+    {
+        get => _documentStatusDate;
+        set => SetPropertyValue(nameof(DocumentStatusDate), ref _documentStatusDate, value);
+    }
+
+    private DateTime? _updatedAt;
+
+    public DateTime? UpdatedAt
+    {
+        get => _updatedAt;
+        set => SetPropertyValue(nameof(UpdatedAt), ref _updatedAt, value);
+    }
+
     private WebCfgConfigurationCurrency? _currency;
 
     [Persistent("Currency")]
@@ -374,6 +411,85 @@ public class WebSysUserDetail : XPCustomObject
     {
         get => _name;
         set => SetPropertyValue(nameof(Name), ref _name, value);
+    }
+
+    private bool _disabled;
+    public bool Disabled
+    {
+        get => _disabled;
+        set => SetPropertyValue(nameof(Disabled), ref _disabled, value);
+    }
+}
+
+/// <summary>Credit-note line → document it corrects (LogicPOS: SAF-T "References").</summary>
+[Persistent("fin_documentfinancedetailreference")]
+[DeferredDeletion(false)]
+public class WebFinDocumentFinanceDetailReference : XPCustomObject
+{
+    public WebFinDocumentFinanceDetailReference(Session session) : base(session)
+    {
+    }
+
+    private Guid _oid;
+
+    [Key(true)]
+    [Persistent("Oid")]
+    public Guid Oid
+    {
+        get => _oid;
+        set => SetPropertyValue(nameof(Oid), ref _oid, value);
+    }
+
+    private uint _ord;
+    public uint Ord
+    {
+        get => _ord;
+        set => SetPropertyValue(nameof(Ord), ref _ord, value);
+    }
+
+    private WebFinDocumentFinanceMaster? _documentMaster;
+
+    /// <summary>The referenced (original) document, not the credit note.</summary>
+    [Persistent("DocumentMaster")]
+    public WebFinDocumentFinanceMaster? DocumentMaster
+    {
+        get => _documentMaster;
+        set => SetPropertyValue(nameof(DocumentMaster), ref _documentMaster, value);
+    }
+
+    private WebFinDocumentFinanceDetail? _documentDetail;
+
+    /// <summary>The credit-note line that carries this reference.</summary>
+    [Persistent("DocumentDetail")]
+    public WebFinDocumentFinanceDetail? DocumentDetail
+    {
+        get => _documentDetail;
+        set => SetPropertyValue(nameof(DocumentDetail), ref _documentDetail, value);
+    }
+
+    private string? _reference;
+
+    [Size(60)]
+    public string? Reference
+    {
+        get => _reference;
+        set => SetPropertyValue(nameof(Reference), ref _reference, value);
+    }
+
+    private string? _reason;
+
+    [Size(SizeAttribute.Unlimited)]
+    public string? Reason
+    {
+        get => _reason;
+        set => SetPropertyValue(nameof(Reason), ref _reason, value);
+    }
+
+    private DateTime? _createdAt;
+    public DateTime? CreatedAt
+    {
+        get => _createdAt;
+        set => SetPropertyValue(nameof(CreatedAt), ref _createdAt, value);
     }
 
     private bool _disabled;

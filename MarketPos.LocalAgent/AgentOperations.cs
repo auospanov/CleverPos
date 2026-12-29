@@ -13,6 +13,7 @@ namespace MarketPos.LocalAgent;
 internal sealed class AgentOperations
 {
     private readonly LocalAgentOptions _opts;
+    private readonly ReceiptFormatter _formatter;
     private readonly IHttpClientFactory _httpFactory;
     private readonly IHostEnvironment _env;
     private readonly ILogger<AgentOperations> _logger;
@@ -27,6 +28,7 @@ internal sealed class AgentOperations
         ILogger<AgentOperations> logger)
     {
         _opts = options.Value;
+        _formatter = new ReceiptFormatter(_opts.Printing);
         _httpFactory = httpFactory;
         _env = env;
         _logger = logger;
@@ -60,29 +62,100 @@ internal sealed class AgentOperations
 
     public PrintResult PrintText(PrintTextRequest body)
     {
-        string printer = string.IsNullOrWhiteSpace(body.PrinterName) ? _opts.DefaultPrinter : body.PrinterName.Trim();
-        if (string.IsNullOrWhiteSpace(printer))
+        string text = string.IsNullOrEmpty(body.Text)
+            ? $"MarketPos LocalAgent — тест печати\nКириллица: Ёё Щщ Ъъ, қазақша: Әә Ққ Өө\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}"
+            : body.Text;
+        return Send(body.PrinterName, () => _formatter.FormatText(text));
+    }
+
+    public PrintResult PrintReceipt(PrintReceiptRequest body)
+    {
+        if (body.Receipt == null || body.Receipt.Lines == null || body.Receipt.Lines.Count == 0)
         {
-            foreach (string name in PrinterSettings.InstalledPrinters)
-            {
-                printer = name;
-                break;
-            }
+            return new PrintResult(false, "Receipt is empty.", null);
         }
 
-        if (string.IsNullOrWhiteSpace(printer))
+        return Send(body.PrinterName, () => _formatter.FormatReceipt(body.Receipt));
+    }
+
+    public static ReceiptDocument SampleReceipt() => new(
+        "ТОО «Пример» — Магазин №1",
+        "г. Алматы, ул. Абая 1",
+        "WEB-20260101-120000-ABC123",
+        DateTime.Now,
+        false,
+        null,
+        new List<ReceiptLine>
+        {
+            new("Кофе американо", 2, 700m, 1400m),
+            new("Құрт қазақша (тест длинного названия товара в две строки)", 1, 1250.5m, 1250.5m)
+        },
+        2650.5m,
+        "Карта",
+        "SIM-0001",
+        "123456789",
+        "https://consumer.oofd.kz?i=123456789",
+        null);
+
+    /// <summary>Sample receipt in text mode, decoded back from the printer code page (shows '?' for lost chars).</summary>
+    public string PreviewSample()
+    {
+        PrintingOptions textOpts = new()
+        {
+            Mode = "text",
+            CodePage = _opts.Printing.CodePage,
+            Width = _opts.Printing.Width,
+            FeedLines = 0,
+            PrintQr = true
+        };
+        byte[] bytes = new ReceiptFormatter(textOpts).FormatReceipt(SampleReceipt());
+        return Encoding.GetEncoding(textOpts.CodePage <= 0 ? 866 : textOpts.CodePage).GetString(bytes);
+    }
+
+    private PrintResult Send(string? requestedPrinter, Func<byte[]> render)
+    {
+        string? printer = ResolvePrinter(requestedPrinter);
+        if (printer == null)
         {
             return new PrintResult(false, "No printer configured or installed.", null);
         }
 
-        string text = string.IsNullOrEmpty(body.Text)
-            ? $"MarketPos LocalAgent test\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}\n\n"
-            : body.Text;
+        byte[] data;
+        try
+        {
+            data = render();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Receipt formatting failed");
+            return new PrintResult(false, "Formatting failed: " + ex.Message, printer);
+        }
 
-        bool ok = RawPrinterHelper.SendAscii(printer, text + "\n\n\n");
+        bool ok = RawPrinterHelper.SendBytes(printer, data);
         return ok
             ? new PrintResult(true, "sent", printer)
             : new PrintResult(false, $"Failed to send to printer '{printer}'.", printer);
+    }
+
+    /// <summary>Only installed printers are accepted — the server cannot name arbitrary devices.</summary>
+    private string? ResolvePrinter(string? requested)
+    {
+        List<string> installed = new();
+        foreach (string name in PrinterSettings.InstalledPrinters)
+        {
+            installed.Add(name);
+        }
+
+        foreach (string? candidate in new[] { requested?.Trim(), _opts.DefaultPrinter })
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) &&
+                installed.Contains(candidate, StringComparer.OrdinalIgnoreCase))
+            {
+                return candidate;
+            }
+        }
+
+        return installed.FirstOrDefault();
     }
 
     /// <summary>TCP check of the configured terminal only (no arbitrary hosts — not a port scanner).</summary>
@@ -173,6 +246,45 @@ internal sealed class AgentOperations
         catch (Exception ex)
         {
             return new TerminalCancelResult(false, ex.Message);
+        }
+        finally
+        {
+            _terminalLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Refund of an earlier card payment (any amount up to the original). MVP line protocol:
+    /// <c>REFUND|amount|currency|originalRrn|reference</c>, expects <c>OK|rrn</c>.
+    /// Never simulated as a success when the terminal is unreachable — money must not be assumed returned.
+    /// </summary>
+    public async Task<TerminalChargeResult> RefundAsync(TerminalRefundRequest body, CancellationToken ct)
+    {
+        if (body.Amount <= 0)
+        {
+            return new TerminalChargeResult(false, "Amount must be > 0.", null, body.Amount, false);
+        }
+
+        if (body.OriginalRrn?.StartsWith("SIM-", StringComparison.Ordinal) == true && _env.IsDevelopment())
+        {
+            return new TerminalChargeResult(true, "simulated charge — simulated refund", $"SIM-R-{DateTime.UtcNow:yyyyMMddHHmmss}", body.Amount, true);
+        }
+
+        string currency = string.IsNullOrWhiteSpace(body.Currency) ? "KZT" : body.Currency;
+        await _terminalLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            string response = await SendTerminalLineAsync(
+                    $"REFUND|{body.Amount.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}|{currency}|{body.OriginalRrn}|{body.Reference}",
+                    ct)
+                .ConfigureAwait(false);
+            return TryParseOk(response, out string? rrn)
+                ? new TerminalChargeResult(true, "refunded", rrn, body.Amount, false)
+                : new TerminalChargeResult(false, string.IsNullOrWhiteSpace(response) ? "Нет ответа терминала" : response, null, body.Amount, false);
+        }
+        catch (Exception ex)
+        {
+            return new TerminalChargeResult(false, ex.Message, null, body.Amount, false);
         }
         finally
         {
@@ -337,6 +449,8 @@ internal sealed class LocalAgentOptions
     public bool SimulateTerminalSuccess { get; set; }
 
     public WebkassaOptions Webkassa { get; set; } = new();
+
+    public PrintingOptions Printing { get; set; } = new();
 }
 
 internal sealed class WebkassaOptions

@@ -257,14 +257,7 @@ public sealed class SaleAppService : ISaleAppService
         // UnitOfWork commits in one DB transaction; OptimisticLockField catches concurrent stock edits.
         uow.CommitChanges();
 
-        string receiptText = BuildReceiptText(
-            docNumber,
-            now,
-            warehouse.Designation,
-            quote.Lines,
-            quote.Total,
-            payMethod?.Designation ?? quote.PaymentToken);
-        return new SaleResult(true, "Sale completed.", master.Oid, docNumber, quote.Total, receiptText, null);
+        return new SaleResult(true, "Sale completed.", master.Oid, docNumber, quote.Total, now, null);
     }
 
     private static WebFinConfigurationPaymentMethod? ResolvePaymentMethod(Session session, string paymentToken)
@@ -288,33 +281,6 @@ public sealed class SaleAppService : ISaleAppService
         }
 
         return session.Query<WebFinConfigurationPaymentMethod>().FirstOrDefault(p => !p.Disabled);
-    }
-
-    private static string BuildReceiptText(
-        string docNumber,
-        DateTime when,
-        string warehouse,
-        IReadOnlyList<SaleQuoteLine> lines,
-        decimal total,
-        string payment)
-    {
-        System.Text.StringBuilder sb = new();
-        sb.AppendLine("MarketPos");
-        sb.AppendLine(warehouse);
-        sb.AppendLine(when.ToString("yyyy-MM-dd HH:mm"));
-        sb.AppendLine(docNumber);
-        sb.AppendLine("----------------");
-        foreach (SaleQuoteLine line in lines)
-        {
-            sb.AppendLine(line.Designation);
-            sb.AppendLine($"  {line.Quantity:0.###} x {line.Price:0.00} = {line.Total:0.00}");
-        }
-
-        sb.AppendLine("----------------");
-        sb.AppendLine($"TOTAL {total:0.00}");
-        sb.AppendLine(payment);
-        sb.AppendLine();
-        return sb.ToString();
     }
 }
 
@@ -359,8 +325,8 @@ public sealed record SaleResult(
     Guid? DocumentOid,
     string? DocumentNumber,
     decimal TotalFinal,
-    string? ReceiptText,
+    DateTime Date,
     string? Error)
 {
-    public static SaleResult Fail(string message) => new(false, message, null, null, 0m, null, message);
+    public static SaleResult Fail(string message) => new(false, message, null, null, 0m, default, message);
 }

@@ -57,6 +57,33 @@ public sealed class LocalAgentClient
             .ConfigureAwait(false)
         ?? new PrintResult(false, OfflineMessage, null);
 
+    public async Task<PrintResult> PrintReceiptAsync(ReceiptDocument receipt, CancellationToken ct) =>
+        await CallAsync<PrintResult>(AgentMethods.PrintReceipt, new PrintReceiptRequest(null, receipt), DefaultTimeout, ct)
+            .ConfigureAwait(false)
+        ?? new PrintResult(false, OfflineMessage, null);
+
+    /// <summary>Card refund. No answer is NOT a success: the caller must treat money as not returned.</summary>
+    public async Task<TerminalChargeResult> RefundTerminalAsync(decimal amount, string currency, string? originalRrn, string? reference, CancellationToken ct)
+    {
+        if (!IsOnline)
+        {
+            return new TerminalChargeResult(false, OfflineMessage, null, amount, false);
+        }
+
+        return await CallAsync<TerminalChargeResult>(
+                   AgentMethods.TerminalRefund,
+                   new TerminalRefundRequest(amount, currency, originalRrn, reference),
+                   ChargeTimeout,
+                   ct)
+               .ConfigureAwait(false)
+               ?? new TerminalChargeResult(
+                   false,
+                   "Нет ответа от агента/терминала. Проверьте чек терминала: если возврат прошёл, не повторяйте его.",
+                   null,
+                   amount,
+                   false);
+    }
+
     public async Task<TerminalPingResult> PingTerminalAsync(CancellationToken ct) =>
         await CallAsync<TerminalPingResult>(AgentMethods.TerminalPing, null, DefaultTimeout, ct).ConfigureAwait(false)
         ?? new TerminalPingResult(false, null, 0, OfflineMessage);

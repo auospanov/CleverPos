@@ -118,6 +118,7 @@ builder.Services.AddScoped<IUserAppService, UserAppService>();
 builder.Services.AddScoped<ICompanySettingsAppService, CompanySettingsAppService>();
 builder.Services.AddScoped<IReportAppService, ReportAppService>();
 builder.Services.AddScoped<ISaleAppService, SaleAppService>();
+builder.Services.AddScoped<IReturnAppService, ReturnAppService>();
 builder.Services.AddScoped<IDemoSeedAppService, DemoSeedAppService>();
 
 builder.Services.AddRazorComponents()

@@ -49,9 +49,6 @@ internal static class RawPrinterHelper
         }
     }
 
-    public static bool SendAscii(string printerName, string text) =>
-        SendBytes(printerName, Encoding.ASCII.GetBytes(text ?? string.Empty));
-
     private static bool SendBytes(string printerName, IntPtr pBytes, int count)
     {
         if (!OpenPrinter(printerName, out IntPtr hPrinter, IntPtr.Zero))

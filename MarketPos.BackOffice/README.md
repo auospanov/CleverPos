@@ -39,6 +39,14 @@ claims: license, device). The server calls it with client results: print, termin
 Agents are tracked in memory — one web instance only (add a backplane before scaling out).
 Rotating `AgentAuth:SigningKey` revokes all agent tokens.
 
+## Returns (POS → «Возврат»)
+
+A return is a LogicPOS credit note (type `NC`, Oid `fa924162-…`, created if missing): `DocumentParent` = the sale,
+each line has a `fin_documentfinancedetailreference` to it, stock goes back to the sale's warehouse.
+Still returnable = sold − non-annulled credit notes per article (same rule as the desktop).
+Card sales are refunded on the terminal after the credit note is saved; if the refund fails, the credit note
+is annulled (status `A`) and the stock taken out again. Then the OFD return (OperationType 3) and the receipt.
+
 ## Deploy
 
 ```bash
