@@ -30,11 +30,14 @@ card terminal and register receipts in Webkassa. No inbound ports are needed in 
 | `TerminalCharge` / `TerminalCancel` | Card payment / reversal (MVP line protocol `CHARGE|…` → `OK|rrn`) |
 | `TerminalRefund` | Refund of an earlier card payment (`REFUND|amount|cur|origRrn|ref` → `OK|rrn`), never simulated |
 | `FiscalSale` / `FiscalReturn` | Webkassa check with real positions and payment type |
+| `FiscalMoney` | Webkassa `MoneyOperation`: cash deposit (0) / withdrawal (1) |
+| `FiscalZReport` | Webkassa `ZReport`: closes the OFD shift |
+| `PrintReport` | X / Z report, cash in / out slip (rows laid out by the agent) |
 
 ## Local diagnostics HTTP (loopback only)
 
 `http://127.0.0.1:5179`: `GET /health`, `GET /printers`, `POST /print/text`, `POST /print/sample?printer=…` (test receipt),
-`GET /print/preview` (receipt layout as text, without a printer), `POST /terminal/ping`.
+`GET /print/preview` (receipt layout as text, without a printer; `?kind=report` for a Z report), `POST /terminal/ping`.
 No CORS, `AllowedHosts` = localhost. Payments and fiscal calls are **not** exposed over HTTP.
 
 `SimulateTerminalSuccess` works only with `ASPNETCORE_ENVIRONMENT=Development`.

@@ -1,0 +1,427 @@
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.Agents
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IShiftAppService Shifts
+@inject LocalAgentClient Agent
+@inject BusinessClock Clock
+
+<div class="pos-return">
+    <header class="pos-top">
+        <strong>Смена · @Till.Name</strong>
+        <span class="pos-agent @(Agent.IsOnline ? "ok" : "bad")">@(Agent.IsOnline ? $"Агент: {Agent.Current!.DeviceName}" : "Агент off")</span>
+        <button class="btn btn-sm btn-link ms-auto" @onclick="OnExit" disabled="@_busy">← К продаже</button>
+    </header>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_warning))
+    {
+        <div class="alert alert-warning">@_warning</div>
+    }
+    @if (!string.IsNullOrEmpty(_status))
+    {
+        <div class="alert alert-success">@_status</div>
+    }
+
+    @if (!_state.IsOpen)
+    {
+        <section class="mb-4">
+            <h5>Смена закрыта</h5>
+            <div class="d-flex flex-wrap gap-2 align-items-end">
+                <label>
+                    Наличные в кассе на начало смены
+                    <input type="number" min="0" step="0.01" class="form-control" style="max-width:200px" @bind="_openingCash" disabled="@_busy" />
+                </label>
+                <input class="form-control" style="max-width:280px" maxlength="200" placeholder="Комментарий" @bind="_note" disabled="@_busy" />
+                <button class="btn btn-success" @onclick="OpenAsync" disabled="@_busy">Открыть смену</button>
+            </div>
+        </section>
+    }
+    else
+    {
+        <section class="mb-3">
+            <div>
+                Открыта @_state.OpenedAt?.ToString("dd.MM.yyyy HH:mm") · ожидается в кассе <strong>@_state.ExpectedCash.ToString("0.00")</strong>
+            </div>
+            @if (_state.Expired)
+            {
+                <div class="text-danger">Смена открыта больше 24 часов — продажи заблокированы. Закройте смену.</div>
+            }
+        </section>
+
+        <section class="mb-3">
+            <h5>Внесение / изъятие</h5>
+            <div class="d-flex flex-wrap gap-2 align-items-end">
+                <input type="number" min="0" step="0.01" class="form-control" style="max-width:160px" placeholder="Сумма" @bind="_cashAmount" disabled="@_busy" />
+                <input class="form-control" style="max-width:280px" maxlength="200" placeholder="Комментарий (инкассация, размен…)" @bind="_cashNote" disabled="@_busy" />
+                <button class="btn btn-outline-success" @onclick="() => CashAsync(true)" disabled="@_busy">Внесение</button>
+                <button class="btn btn-outline-warning" @onclick="() => CashAsync(false)" disabled="@_busy">Изъятие</button>
+            </div>
+        </section>
+
+        <section class="mb-3">
+            <h5>Закрытие смены (Z-отчёт)</h5>
+            @if (!_confirmClose)
+            {
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                    <label>
+                        Пересчитанные наличные
+                        <input type="number" min="0" step="0.01" class="form-control" style="max-width:200px" @bind="_countedCash" disabled="@_busy" />
+                    </label>
+                    <input class="form-control" style="max-width:280px" maxlength="200" placeholder="Комментарий" @bind="_note" disabled="@_busy" />
+                    <button class="btn btn-danger" @onclick="AskClose" disabled="@_busy">Закрыть смену…</button>
+                </div>
+            }
+            else
+            {
+                decimal diff = _countedCash - _state.ExpectedCash;
+                <div class="alert alert-secondary">
+                    Закрыть смену с наличными <strong>@_countedCash.ToString("0.00")</strong>
+                    (ожидается @_state.ExpectedCash.ToString("0.00")@(diff == 0 ? "" : diff > 0 ? $", излишек {diff:0.00}" : $", недостача {-diff:0.00}")).
+                    Z-отчёт будет отправлен в ОФД, отменить закрытие нельзя.
+                    <div class="mt-2 d-flex gap-2">
+                        <button class="btn btn-danger" @onclick="CloseAsync" disabled="@_busy">Да, закрыть смену</button>
+                        <button class="btn btn-outline-secondary" @onclick="() => _confirmClose = false" disabled="@_busy">Отмена</button>
+                    </div>
+                </div>
+            }
+        </section>
+    }
+
+    @if (_report != null)
+    {
+        <section class="mb-3">
+            <div class="d-flex align-items-center gap-2">
+                <h5 class="mb-0">@(_report.Closed ? $"Z-отчёт · смена №{_report.Number}" : $"X-отчёт · смена №{_report.Number}")</h5>
+                @if (!_report.Closed)
+                {
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="RefreshReport" disabled="@_busy">Обновить</button>
+                }
+                <button class="btn btn-sm btn-outline-primary" @onclick="PrintReportAsync" disabled="@(_busy || !Agent.IsOnline)">Печать</button>
+            </div>
+            <table class="table table-sm mt-2" style="max-width:520px">
+                <tbody>
+                <tr><td>Открыта</td><td class="text-end">@_report.OpenedAt.ToString("dd.MM.yyyy HH:mm")</td></tr>
+                @if (_report.ClosedAt is DateTime closedAt)
+                {
+                    <tr><td>Закрыта</td><td class="text-end">@closedAt.ToString("dd.MM.yyyy HH:mm")</td></tr>
+                }
+                <tr><td>Продажи (@_report.SalesCount)</td><td class="text-end">@_report.SalesTotal.ToString("0.00")</td></tr>
+                <tr><td>Возвраты (@_report.ReturnsCount)</td><td class="text-end">@_report.ReturnsTotal.ToString("0.00")</td></tr>
+                <tr class="fw-bold"><td>Выручка</td><td class="text-end">@_report.Net.ToString("0.00")</td></tr>
+                @foreach (ShiftPaymentTotal p in _report.ByPayment)
+                {
+                    <tr><td class="ps-4">@p.Name</td><td class="text-end">@p.Net.ToString("0.00")</td></tr>
+                }
+                <tr><td>Наличные на начало</td><td class="text-end">@_report.OpeningCash.ToString("0.00")</td></tr>
+                <tr><td>Внесения</td><td class="text-end">@_report.Deposits.ToString("0.00")</td></tr>
+                <tr><td>Изъятия</td><td class="text-end">@_report.Withdrawals.ToString("0.00")</td></tr>
+                <tr class="fw-bold"><td>Ожидается в кассе</td><td class="text-end">@_report.ExpectedCash.ToString("0.00")</td></tr>
+                @if (_report.CountedCash is decimal counted)
+                {
+                    <tr><td>Пересчитано</td><td class="text-end">@counted.ToString("0.00")</td></tr>
+                    @if (_report.Difference is decimal d && d != 0)
+                    {
+                        <tr class="@(d < 0 ? "text-danger" : "text-success") fw-bold">
+                            <td>@(d > 0 ? "Излишек" : "Недостача")</td><td class="text-end">@Math.Abs(d).ToString("0.00")</td>
+                        </tr>
+                    }
+                }
+                </tbody>
+            </table>
+        </section>
+    }
+
+    <section>
+        <h6>Последние смены</h6>
+        <table class="table table-sm" style="max-width:520px">
+            <tbody>
+            @foreach (ShiftListItem s in _recent)
+            {
+                <tr>
+                    <td>@s.OpenedAt.ToString("dd.MM.yyyy HH:mm")</td>
+                    <td>@(s.Closed ? $"— {s.ClosedAt:dd.MM HH:mm}" : "открыта")</td>
+                    <td><button class="btn btn-sm btn-link" @onclick="() => ShowReport(s.PeriodOid)" disabled="@_busy">Отчёт</button></td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PosTill Till { get; set; } = default!;
+
+    [Parameter] public EventCallback OnExit { get; set; }
+
+    /// <summary>Raised after the shift opened, closed or its cash changed, so the POS refreshes its state.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private ShiftState _state = new(Guid.Empty, string.Empty, null, null, false, 0m);
+    private ShiftReport? _report;
+    private string? _ofdShiftNumber;
+    private List<ShiftListItem> _recent = new();
+    private bool _busy;
+    private bool _confirmClose;
+    private string? _error;
+    private string? _warning;
+    private string? _status;
+    private decimal _openingCash;
+    private decimal _countedCash;
+    private decimal _cashAmount;
+    private string? _cashNote;
+    private string? _note;
+
+    private string Company => Tenant.CompanyName ?? "MarketPos";
+
+    private Guid _loadedTill;
+
+    protected override void OnParametersSet()
+    {
+        // The parent re-renders after every change; reload only when the till itself changes.
+        if (Till.Oid != _loadedTill)
+        {
+            _loadedTill = Till.Oid;
+            _confirmClose = false;
+            ClearMessages();
+            Reload(showCurrentReport: true);
+        }
+    }
+
+    private void Reload(bool showCurrentReport)
+    {
+        _state = Shifts.GetState(Till.Oid);
+        _recent = Shifts.RecentShifts(Till.Oid).ToList();
+        if (_state.IsOpen)
+        {
+            _countedCash = _state.ExpectedCash;
+            if (showCurrentReport)
+            {
+                _report = Shifts.BuildReport(_state.PeriodOid!.Value);
+                _ofdShiftNumber = null;
+            }
+        }
+        else if (showCurrentReport && _recent.FirstOrDefault() is { Closed: true } last)
+        {
+            // Opening cash defaults to what was left in the drawer at the last close.
+            _report = Shifts.BuildReport(last.PeriodOid);
+            _openingCash = _report?.CountedCash ?? 0m;
+        }
+    }
+
+    private void ClearMessages()
+    {
+        _error = null;
+        _warning = null;
+        _status = null;
+    }
+
+    private void RefreshReport()
+    {
+        ClearMessages();
+        Reload(showCurrentReport: true);
+    }
+
+    private void ShowReport(Guid periodOid)
+    {
+        ClearMessages();
+        _report = Shifts.BuildReport(periodOid);
+        _ofdShiftNumber = null;
+    }
+
+    private async Task OpenAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        ClearMessages();
+        try
+        {
+            ShiftOpResult r = Shifts.OpenShift(Till.Oid, _openingCash, _note);
+            if (!r.Ok)
+            {
+                _error = r.Message;
+                return;
+            }
+
+            _status = r.Message;
+            _note = null;
+            Reload(showCurrentReport: true);
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task CashAsync(bool deposit)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        ClearMessages();
+        try
+        {
+            decimal amount = _cashAmount;
+            ShiftOpResult r = Shifts.CashMovement(Till.Oid, amount, deposit, _cashNote);
+            if (!r.Ok)
+            {
+                _error = r.Message;
+                return;
+            }
+
+            _status = $"{r.Message} {amount:0.00}";
+            Reload(showCurrentReport: true);
+            List<string> warnings = new();
+
+            if (Agent.IsOnline)
+            {
+                FiscalShiftResult ofd = await Agent.FiscalMoneyAsync(amount, deposit, $"WEB-{(deposit ? "IN" : "OUT")}-{Clock.Now:yyyyMMddHHmmss}", CancellationToken.None);
+                if (!ofd.Ok)
+                {
+                    warnings.Add($"ОФД: {(deposit ? "внесение" : "изъятие")} не зарегистрировано: {ofd.Message}");
+                }
+
+                PrintResult print = await Agent.PrintReportAsync(
+                    PosShiftReports.ForCash(Company, Till.Name, amount, deposit, _state.ExpectedCash, _cashNote, Clock.Now),
+                    CancellationToken.None);
+                if (!print.Ok)
+                {
+                    warnings.Add("Печать: " + print.Message);
+                }
+            }
+            else
+            {
+                warnings.Add("Агент не подключён: операция не отправлена в ОФД и не напечатана.");
+            }
+
+            _warning = warnings.Count > 0 ? string.Join(" ", warnings) : null;
+            _cashAmount = 0m;
+            _cashNote = null;
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void AskClose()
+    {
+        ClearMessages();
+        if (_countedCash < 0)
+        {
+            _error = "Сумма не может быть отрицательной.";
+            return;
+        }
+
+        // Fresh numbers: sales may have happened since the panel opened.
+        _state = Shifts.GetState(Till.Oid);
+        _confirmClose = _state.IsOpen;
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        ClearMessages();
+        try
+        {
+            ShiftOpResult r = Shifts.CloseShift(Till.Oid, _countedCash, _note);
+            _confirmClose = false;
+            if (!r.Ok)
+            {
+                _error = r.Message;
+                return;
+            }
+
+            _status = r.Message;
+            _note = null;
+            List<string> warnings = new();
+
+            // The shift is closed in the database; now close the OFD shift and print. Failures are warnings.
+            if (Agent.IsOnline)
+            {
+                FiscalShiftResult z = await Agent.FiscalZReportAsync(CancellationToken.None);
+                if (z.Ok && !z.Skipped)
+                {
+                    _ofdShiftNumber = z.ShiftNumber;
+                    _status += string.IsNullOrWhiteSpace(z.ShiftNumber) ? " Z-отчёт в ОФД снят." : $" Z-отчёт в ОФД снят, смена ОФД №{z.ShiftNumber}.";
+                }
+                else if (!z.Ok)
+                {
+                    warnings.Add($"Z-отчёт в ОФД НЕ снят: {z.Message}. Закройте смену в кабинете ОФД.");
+                }
+            }
+            else
+            {
+                warnings.Add("Агент не подключён: Z-отчёт в ОФД не снят и не напечатан. Закройте смену в кабинете ОФД.");
+            }
+
+            Reload(showCurrentReport: false);
+            _report = r.Report;
+            _openingCash = r.Report?.CountedCash ?? 0m;
+            if (_report != null && Agent.IsOnline)
+            {
+                PrintResult print = await Agent.PrintReportAsync(PosShiftReports.ForShift(Company, _report, Clock.Now, _ofdShiftNumber), CancellationToken.None);
+                if (!print.Ok)
+                {
+                    warnings.Add("Печать: " + print.Message);
+                }
+            }
+
+            _warning = warnings.Count > 0 ? string.Join(" ", warnings) : null;
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task PrintReportAsync()
+    {
+        if (_report == null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        ClearMessages();
+        try
+        {
+            if (!_report.Closed)
+            {
+                _report = Shifts.BuildReport(_report.PeriodOid) ?? _report;
+            }
+
+            PrintResult print = await Agent.PrintReportAsync(PosShiftReports.ForShift(Company, _report, Clock.Now, _ofdShiftNumber), CancellationToken.None);
+            if (print.Ok)
+            {
+                _status = "Отчёт отправлен на печать.";
+            }
+            else
+            {
+                _error = "Печать: " + print.Message;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

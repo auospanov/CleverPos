@@ -62,6 +62,20 @@ public sealed class LocalAgentClient
             .ConfigureAwait(false)
         ?? new PrintResult(false, OfflineMessage, null);
 
+    public async Task<PrintResult> PrintReportAsync(ReportDocument report, CancellationToken ct) =>
+        await CallAsync<PrintResult>(AgentMethods.PrintReport, new PrintReportRequest(null, report), DefaultTimeout, ct)
+            .ConfigureAwait(false)
+        ?? new PrintResult(false, OfflineMessage, null);
+
+    public async Task<FiscalShiftResult> FiscalMoneyAsync(decimal amount, bool deposit, string reference, CancellationToken ct) =>
+        await CallAsync<FiscalShiftResult>(AgentMethods.FiscalMoney, new FiscalMoneyRequest(amount, deposit, reference), DefaultTimeout, ct)
+            .ConfigureAwait(false)
+        ?? new FiscalShiftResult(false, false, OfflineMessage, null);
+
+    public async Task<FiscalShiftResult> FiscalZReportAsync(CancellationToken ct) =>
+        await CallAsync<FiscalShiftResult>(AgentMethods.FiscalZReport, null, DefaultTimeout, ct).ConfigureAwait(false)
+        ?? new FiscalShiftResult(false, false, OfflineMessage, null);
+
     /// <summary>Card refund. No answer is NOT a success: the caller must treat money as not returned.</summary>
     public async Task<TerminalChargeResult> RefundTerminalAsync(decimal amount, string currency, string? originalRrn, string? reference, CancellationToken ct)
     {

@@ -110,6 +110,10 @@ internal sealed class AgentHubConnection : BackgroundService
             AgentMethods.FiscalSale, req => _ops.FiscalAsync(req, isReturn: false, CancellationToken.None));
         connection.On<FiscalRequest, FiscalResult>(
             AgentMethods.FiscalReturn, req => _ops.FiscalAsync(req, isReturn: true, CancellationToken.None));
+        connection.On<FiscalMoneyRequest, FiscalShiftResult>(
+            AgentMethods.FiscalMoney, req => _ops.FiscalMoneyAsync(req, CancellationToken.None));
+        connection.On(AgentMethods.FiscalZReport, () => _ops.FiscalZReportAsync(CancellationToken.None));
+        connection.On<PrintReportRequest, PrintResult>(AgentMethods.PrintReport, req => _ops.PrintReport(req));
     }
 
     private async Task SendHelloAsync(HubConnection connection, CancellationToken ct)

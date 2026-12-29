@@ -147,6 +147,89 @@ internal sealed class ReceiptFormatter
         return b.ToArray();
     }
 
+    public byte[] FormatReport(ReportDocument r)
+    {
+        Builder b = new(this);
+        b.Init();
+
+        b.Align(1);
+        b.Bold(true);
+        foreach (string l in Wrap(r.Title))
+        {
+            b.Line(l);
+        }
+
+        b.Bold(false);
+        if (!string.IsNullOrWhiteSpace(r.Subtitle))
+        {
+            foreach (string l in Wrap(r.Subtitle))
+            {
+                b.Line(l);
+            }
+        }
+
+        b.Line();
+        b.Bold(true);
+        foreach (string l in Wrap(r.Heading))
+        {
+            b.Line(l);
+        }
+
+        b.Bold(false);
+        b.Align(0);
+
+        foreach (ReportRow row in r.Rows ?? new List<ReportRow>())
+        {
+            if (row.Bold)
+            {
+                b.Bold(true);
+            }
+
+            switch (row.Kind)
+            {
+                case "line":
+                    b.Line(new string('-', Width));
+                    break;
+                case "dline":
+                    b.Line(new string('=', Width));
+                    break;
+                case "blank":
+                    b.Line();
+                    break;
+                case "text":
+                    foreach (string l in Wrap(row.Label ?? string.Empty))
+                    {
+                        b.Line(l);
+                    }
+
+                    break;
+                default:
+                    b.Line(Pair(row.Label ?? string.Empty, row.Value ?? string.Empty));
+                    break;
+            }
+
+            if (row.Bold)
+            {
+                b.Bold(false);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(r.Footer))
+        {
+            b.Line();
+            b.Align(1);
+            foreach (string l in Wrap(r.Footer))
+            {
+                b.Line(l);
+            }
+
+            b.Align(0);
+        }
+
+        b.Finish();
+        return b.ToArray();
+    }
+
     private string Pair(string left, string right)
     {
         int space = Width - left.Length - right.Length;

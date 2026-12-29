@@ -14,7 +14,7 @@ public interface ISaleAppService
     SaleQuote PrepareSale(SaleRequest request);
 
     /// <summary>Saves the document and moves stock in one transaction, using the quoted prices.</summary>
-    SaleResult CompleteSale(SaleQuote quote, string? paymentReference);
+    SaleResult CompleteSale(SaleQuote quote, string? paymentReference, Guid terminalOid);
 }
 
 public sealed class SaleAppService : ISaleAppService
@@ -122,6 +122,11 @@ public sealed class SaleAppService : ISaleAppService
         }
 
         string token = string.IsNullOrWhiteSpace(request.PaymentToken) ? "MONEY" : request.PaymentToken.Trim().ToUpperInvariant();
+        if (ResolvePaymentMethod(uow, token) == null)
+        {
+            return SaleQuote.Fail($"В базе нет способа оплаты «{(PaymentTokens.IsCard(token) ? "карта" : token)}» (fin_configurationpaymentmethod).");
+        }
+
         return new SaleQuote(
             true,
             "ok",
@@ -133,7 +138,7 @@ public sealed class SaleAppService : ISaleAppService
             lines.Sum(l => l.Total));
     }
 
-    public SaleResult CompleteSale(SaleQuote quote, string? paymentReference)
+    public SaleResult CompleteSale(SaleQuote quote, string? paymentReference, Guid terminalOid)
     {
         if (!quote.Ok || quote.Lines.Count == 0)
         {
@@ -144,12 +149,16 @@ public sealed class SaleAppService : ISaleAppService
         {
             try
             {
-                return SaveOnce(quote, paymentReference);
+                return SaveOnce(quote, paymentReference, terminalOid);
             }
             catch (LockingException) when (attempt < MaxSaveAttempts)
             {
                 // Another till changed the same stock row — reload and retry with fresh values.
                 _logger.LogInformation("Stock row changed concurrently, retrying sale (attempt {Attempt})", attempt + 1);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return SaleResult.Fail(ex.Message);
             }
             catch (Exception ex)
             {
@@ -161,19 +170,21 @@ public sealed class SaleAppService : ISaleAppService
         }
     }
 
-    private SaleResult SaveOnce(SaleQuote quote, string? paymentReference)
+    private SaleResult SaveOnce(SaleQuote quote, string? paymentReference, Guid terminalOid)
     {
         using UnitOfWork uow = new(_xpo.Session.DataLayer);
+        DateTime now = _clock.Now;
+        WebPosWorkSessionPeriod shift = ShiftLedger.RequireOpenShift(uow, terminalOid, now);
 
         WebFinWarehouse warehouse = uow.GetObjectByKey<WebFinWarehouse>(quote.WarehouseOid)
                                     ?? throw new InvalidOperationException("Warehouse not found.");
-        WebFinConfigurationPaymentMethod? payMethod = ResolvePaymentMethod(uow, quote.PaymentToken);
+        WebFinConfigurationPaymentMethod payMethod = ResolvePaymentMethod(uow, quote.PaymentToken)
+                                                  ?? throw new InvalidOperationException("Payment method not found.");
         WebFinDocumentFinanceType? docType = uow.Query<WebFinDocumentFinanceType>()
             .FirstOrDefault(t => t.Acronym == "FS" || t.Acronym == "FR" || t.Acronym == "FT");
         WebCfgConfigurationCurrency? currency = uow.Query<WebCfgConfigurationCurrency>()
             .FirstOrDefault(c => !c.Disabled && (c.Acronym == "KZT" || c.Acronym == "EUR"));
 
-        DateTime now = _clock.Now;
         // Unique, sortable; NOT a LogicPOS fiscal series (no per-series numbering / hash chain yet).
         string docNumber = $"WEB-{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
 
@@ -254,6 +265,8 @@ public sealed class SaleAppService : ISaleAppService
             article.Accounting -= line.Quantity;
         }
 
+        ShiftLedger.RecordDocument(uow, shift, master, quote.Total, now);
+
         // UnitOfWork commits in one DB transaction; OptimisticLockField catches concurrent stock edits.
         uow.CommitChanges();
 
@@ -263,12 +276,9 @@ public sealed class SaleAppService : ISaleAppService
     private static WebFinConfigurationPaymentMethod? ResolvePaymentMethod(Session session, string paymentToken)
     {
         string token = (paymentToken ?? "MONEY").Trim().ToUpperInvariant();
-        string[] aliases = token switch
-        {
-            "CASH" or "MONEY" or "НАЛ" => new[] { "MONEY", "CASH", "NUMERARIO" },
-            "CARD" or "DEBIT" or "CREDIT" or "КАРТА" => new[] { "CARD", "DEBIT", "CREDIT", "MB", "TPA" },
-            _ => new[] { token }
-        };
+        string[] aliases = PaymentTokens.IsCard(token) ? PaymentTokens.CardAliases
+            : PaymentTokens.IsCash(token) ? PaymentTokens.CashAliases
+            : new[] { token };
 
         foreach (string a in aliases)
         {
@@ -280,7 +290,8 @@ public sealed class SaleAppService : ISaleAppService
             }
         }
 
-        return session.Query<WebFinConfigurationPaymentMethod>().FirstOrDefault(p => !p.Disabled);
+        // No silent fallback: a card sale booked as cash would break the shift cash count.
+        return null;
     }
 }
 
@@ -313,7 +324,7 @@ public sealed record SaleQuote(
     IReadOnlyList<SaleQuoteLine> Lines,
     decimal Total)
 {
-    public bool IsCard => PaymentToken is "CARD" or "DEBIT" or "CREDIT" or "КАРТА";
+    public bool IsCard => PaymentTokens.IsCard(PaymentToken);
 
     public static SaleQuote Fail(string message) =>
         new(false, message, Guid.Empty, string.Empty, string.Empty, string.Empty, Array.Empty<SaleQuoteLine>(), 0m);

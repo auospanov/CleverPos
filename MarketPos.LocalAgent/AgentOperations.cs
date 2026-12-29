@@ -78,6 +78,16 @@ internal sealed class AgentOperations
         return Send(body.PrinterName, () => _formatter.FormatReceipt(body.Receipt));
     }
 
+    public PrintResult PrintReport(PrintReportRequest body)
+    {
+        if (body.Report == null || body.Report.Rows == null || body.Report.Rows.Count == 0)
+        {
+            return new PrintResult(false, "Report is empty.", null);
+        }
+
+        return Send(body.PrinterName, () => _formatter.FormatReport(body.Report));
+    }
+
     public static ReceiptDocument SampleReceipt() => new(
         "ТОО «Пример» — Магазин №1",
         "г. Алматы, ул. Абая 1",
@@ -98,7 +108,34 @@ internal sealed class AgentOperations
         null);
 
     /// <summary>Sample receipt in text mode, decoded back from the printer code page (shows '?' for lost chars).</summary>
-    public string PreviewSample()
+    public static ReportDocument SampleReport() => new(
+        "ТОО «Пример» — Магазин №1",
+        null,
+        "Z-ОТЧЁТ (закрытие смены)",
+        new List<ReportRow>
+        {
+            new("pair", "Касса", "Веб-касса Касса-1", false),
+            new("pair", "Смена №", "12", false),
+            new("pair", "Открыта", "29.12.2026 09:00", false),
+            new("pair", "Закрыта", "29.12.2026 21:05", false),
+            new("line", null, null, false),
+            new("pair", "Продажи (148)", "1 254 300.50", false),
+            new("pair", "Возвраты (2)", "3 400.00", false),
+            new("pair", "Выручка", "1 250 900.50", true),
+            new("line", null, null, false),
+            new("text", "По способам оплаты:", null, false),
+            new("pair", " Наличные", "450 900.50", false),
+            new("pair", " Карта", "800 000.00", false),
+            new("pair", "   продажи / возвраты", "803 400.00 / 3 400.00", false),
+            new("line", null, null, false),
+            new("pair", " Ожидается", "455 900.50", true),
+            new("pair", " Пересчитано", "455 800.50", false),
+            new("pair", " Недостача", "100.00", true),
+            new("dline", null, null, false)
+        },
+        "Смена закрыта");
+
+    public string PreviewSample(bool report = false)
     {
         PrintingOptions textOpts = new()
         {
@@ -108,7 +145,8 @@ internal sealed class AgentOperations
             FeedLines = 0,
             PrintQr = true
         };
-        byte[] bytes = new ReceiptFormatter(textOpts).FormatReceipt(SampleReceipt());
+        ReceiptFormatter f = new(textOpts);
+        byte[] bytes = report ? f.FormatReport(SampleReport()) : f.FormatReceipt(SampleReceipt());
         return Encoding.GetEncoding(textOpts.CodePage <= 0 ? 866 : textOpts.CodePage).GetString(bytes);
     }
 
@@ -294,17 +332,10 @@ internal sealed class AgentOperations
 
     public async Task<FiscalResult> FiscalAsync(FiscalRequest body, bool isReturn, CancellationToken ct)
     {
-        WebkassaOptions wk = _opts.Webkassa;
-        if (!wk.Enabled)
+        if (!_opts.Webkassa.Enabled)
         {
             // No fake fiscal numbers: the caller must see the receipt was NOT registered.
             return new FiscalResult(true, true, "ОФД отключён в настройках агента — чек не фискализирован.", null, null);
-        }
-
-        if (string.IsNullOrWhiteSpace(wk.ApiUrl) || string.IsNullOrWhiteSpace(wk.Login) ||
-            string.IsNullOrWhiteSpace(wk.Password) || string.IsNullOrWhiteSpace(wk.CashboxUniqueNumber))
-        {
-            return new FiscalResult(false, false, "Webkassa credentials not configured.", null, null);
         }
 
         if (body.Lines == null || body.Lines.Count == 0)
@@ -314,25 +345,18 @@ internal sealed class AgentOperations
 
         try
         {
-            HttpClient client = _httpFactory.CreateClient("webkassa");
-            client.Timeout = TimeSpan.FromSeconds(30);
-            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            string baseUrl = wk.ApiUrl.TrimEnd('/');
-
-            string authBody = await PostJsonAsync(client, baseUrl + "/api/Authorize", new { Login = wk.Login, Password = wk.Password }, ct)
-                .ConfigureAwait(false);
-            string? token = ReadData(authBody, "Token");
-            if (string.IsNullOrWhiteSpace(token))
+            (WebkassaSession? wk, string? error) = await OpenWebkassaAsync(ct).ConfigureAwait(false);
+            if (wk == null)
             {
-                return new FiscalResult(false, false, "Webkassa auth failed: " + Trim(authBody), null, null);
+                return new FiscalResult(false, false, error, null, null);
             }
 
             // Webkassa OperationType: 2 = продажа, 3 = возврат продажи. PaymentType: 0 = наличные, 1 = карта.
             int paymentType = string.Equals(body.PaymentType, "card", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             var check = new
             {
-                Token = token,
-                CashboxUniqueNumber = wk.CashboxUniqueNumber,
+                Token = wk.Token,
+                CashboxUniqueNumber = wk.Cashbox,
                 OperationType = isReturn ? 3 : 2,
                 ExternalCheckNumber = body.DocumentNumber,
                 Positions = body.Lines.Select(l => new
@@ -350,7 +374,7 @@ internal sealed class AgentOperations
                 RoundType = 2
             };
 
-            string checkBody = await PostJsonAsync(client, baseUrl + "/api/Check", check, ct).ConfigureAwait(false);
+            string checkBody = await PostJsonAsync(wk.Client, wk.BaseUrl + "/api/Check", check, ct).ConfigureAwait(false);
             string? checkNumber = ReadData(checkBody, "CheckNumber");
             if (string.IsNullOrWhiteSpace(checkNumber))
             {
@@ -363,6 +387,100 @@ internal sealed class AgentOperations
         {
             _logger.LogWarning(ex, "Webkassa call failed");
             return new FiscalResult(false, false, ex.Message, null, null);
+        }
+    }
+
+    /// <summary>Cash deposit / withdrawal in the OFD shift (Webkassa MoneyOperation: 0 = внесение, 1 = изъятие).</summary>
+    public Task<FiscalShiftResult> FiscalMoneyAsync(FiscalMoneyRequest body, CancellationToken ct)
+    {
+        if (body.Amount <= 0)
+        {
+            return Task.FromResult(new FiscalShiftResult(false, false, "Amount must be positive.", null));
+        }
+
+        return WebkassaShiftCallAsync("/api/MoneyOperation", token => new
+        {
+            Token = token,
+            CashboxUniqueNumber = _opts.Webkassa.CashboxUniqueNumber,
+            OperationType = body.Deposit ? 0 : 1,
+            Sum = body.Amount,
+            ExternalCheckNumber = body.Reference
+        }, ct);
+    }
+
+    /// <summary>Closes the OFD shift (Webkassa ZReport).</summary>
+    public Task<FiscalShiftResult> FiscalZReportAsync(CancellationToken ct) =>
+        WebkassaShiftCallAsync("/api/ZReport", token => new
+        {
+            Token = token,
+            CashboxUniqueNumber = _opts.Webkassa.CashboxUniqueNumber
+        }, ct);
+
+    private async Task<FiscalShiftResult> WebkassaShiftCallAsync(string path, Func<string, object> payload, CancellationToken ct)
+    {
+        if (!_opts.Webkassa.Enabled)
+        {
+            return new FiscalShiftResult(true, true, "ОФД отключён в настройках агента.", null);
+        }
+
+        try
+        {
+            (WebkassaSession? wk, string? error) = await OpenWebkassaAsync(ct).ConfigureAwait(false);
+            if (wk == null)
+            {
+                return new FiscalShiftResult(false, false, error, null);
+            }
+
+            string body = await PostJsonAsync(wk.Client, wk.BaseUrl + path, payload(wk.Token), ct).ConfigureAwait(false);
+            if (!HasData(body))
+            {
+                return new FiscalShiftResult(false, false, $"Webkassa {path} failed: " + Trim(body), null);
+            }
+
+            return new FiscalShiftResult(true, false, "webkassa ok", ReadData(body, "ShiftNumber"));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Webkassa {Path} failed", path);
+            return new FiscalShiftResult(false, false, ex.Message, null);
+        }
+    }
+
+    private sealed record WebkassaSession(HttpClient Client, string BaseUrl, string Token, string Cashbox);
+
+    private async Task<(WebkassaSession? Session, string? Error)> OpenWebkassaAsync(CancellationToken ct)
+    {
+        WebkassaOptions wk = _opts.Webkassa;
+        if (string.IsNullOrWhiteSpace(wk.ApiUrl) || string.IsNullOrWhiteSpace(wk.Login) ||
+            string.IsNullOrWhiteSpace(wk.Password) || string.IsNullOrWhiteSpace(wk.CashboxUniqueNumber))
+        {
+            return (null, "Webkassa credentials not configured.");
+        }
+
+        HttpClient client = _httpFactory.CreateClient("webkassa");
+        client.Timeout = TimeSpan.FromSeconds(30);
+        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        string baseUrl = wk.ApiUrl.TrimEnd('/');
+
+        string authBody = await PostJsonAsync(client, baseUrl + "/api/Authorize", new { Login = wk.Login, Password = wk.Password }, ct)
+            .ConfigureAwait(false);
+        string? token = ReadData(authBody, "Token");
+        return string.IsNullOrWhiteSpace(token)
+            ? (null, "Webkassa auth failed: " + Trim(authBody))
+            : (new WebkassaSession(client, baseUrl, token, wk.CashboxUniqueNumber), null);
+    }
+
+    private static bool HasData(string json)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("Data", out JsonElement data) &&
+                   data.ValueKind is JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

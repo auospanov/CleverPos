@@ -20,7 +20,7 @@ public interface IReturnAppService
     ReturnQuote PrepareReturn(ReturnRequest request);
 
     /// <summary>Saves the credit note and puts stock back, in one transaction.</summary>
-    ReturnResult CompleteReturn(ReturnQuote quote);
+    ReturnResult CompleteReturn(ReturnQuote quote, Guid terminalOid);
 
     /// <summary>Annuls a credit note and takes the stock out again (the card refund did not go through).</summary>
     bool AnnulReturn(Guid returnOid, string reason);
@@ -132,7 +132,7 @@ public sealed partial class ReturnAppService : IReturnAppService
         return new ReturnQuote(true, "ok", sale, reason.Length > 50 ? reason[..50] : reason, lines, sum);
     }
 
-    public ReturnResult CompleteReturn(ReturnQuote quote)
+    public ReturnResult CompleteReturn(ReturnQuote quote, Guid terminalOid)
     {
         if (!quote.Ok || quote.Sale == null || quote.Lines.Count == 0)
         {
@@ -143,7 +143,7 @@ public sealed partial class ReturnAppService : IReturnAppService
         {
             try
             {
-                return SaveOnce(quote);
+                return SaveOnce(quote, terminalOid);
             }
             catch (LockingException) when (attempt < MaxSaveAttempts)
             {
@@ -232,9 +232,11 @@ public sealed partial class ReturnAppService : IReturnAppService
         }
     }
 
-    private ReturnResult SaveOnce(ReturnQuote quote)
+    private ReturnResult SaveOnce(ReturnQuote quote, Guid terminalOid)
     {
         using UnitOfWork uow = new(_xpo.Session.DataLayer);
+        DateTime now = _clock.Now;
+        WebPosWorkSessionPeriod shift = ShiftLedger.RequireOpenShift(uow, terminalOid, now);
 
         // Re-check inside the transaction: another till may have returned the same items meanwhile.
         ReturnableSale fresh = LoadSale(uow, quote.Sale!.SaleOid)
@@ -253,7 +255,6 @@ public sealed partial class ReturnAppService : IReturnAppService
         WebFinWarehouse? warehouse = fresh.WarehouseOid is Guid wid ? uow.GetObjectByKey<WebFinWarehouse>(wid) : null;
         warehouse ??= uow.Query<WebFinWarehouse>().Where(w => !w.Disabled).OrderByDescending(w => w.IsDefault).FirstOrDefault();
 
-        DateTime now = _clock.Now;
         string number = $"WEB-NC-{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
 
         WebFinDocumentFinanceMaster nc = new(uow)
@@ -322,6 +323,17 @@ public sealed partial class ReturnAppService : IReturnAppService
             MoveStock(uow, article, warehouse, line.Quantity);
         }
 
+        if (PaymentTokens.IsCash(sale.PaymentMethod?.Token))
+        {
+            decimal inDrawer = ShiftLedger.ExpectedCash(ShiftLedger.LoadMovements(uow, new[] { shift.Oid }));
+            if (inDrawer < quote.Total)
+            {
+                throw new InvalidOperationException($"В кассе {inDrawer:0.00} наличных — не хватает на возврат {quote.Total:0.00}. Сделайте внесение.");
+            }
+        }
+
+        ShiftLedger.RecordDocument(uow, shift, nc, -quote.Total, now);
+
         // Touch the sale so two tills returning the same receipt at once hit OptimisticLockField.
         sale.UpdatedAt = now;
         uow.CommitChanges();
@@ -380,7 +392,7 @@ public sealed partial class ReturnAppService : IReturnAppService
             .FirstOrDefault(w => w != null);
 
         string token = sale.PaymentMethod?.Token?.ToUpperInvariant() ?? "MONEY";
-        bool isCard = token is "CARD" or "DEBIT" or "CREDIT" or "MB" or "TPA";
+        bool isCard = PaymentTokens.IsCard(token);
         Match rrn = RrnRegex().Match(sale.Notes ?? string.Empty);
 
         return new ReturnableSale(

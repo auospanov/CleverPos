@@ -16,6 +16,9 @@ public static class AgentMethods
     public const string PrintReceipt = "PrintReceipt";
     public const string FiscalSale = "FiscalSale";
     public const string FiscalReturn = "FiscalReturn";
+    public const string FiscalMoney = "FiscalMoney";
+    public const string FiscalZReport = "FiscalZReport";
+    public const string PrintReport = "PrintReport";
 }
 
 public sealed record AgentHello(string Machine, string Version, string? DefaultPrinter, string? Terminal, bool FiscalEnabled);
@@ -69,3 +72,17 @@ public sealed record ReceiptDocument(
     string? FiscalNote);
 
 public sealed record PrintReceiptRequest(string? PrinterName, ReceiptDocument Receipt);
+
+/// <summary>Cash deposit (внесение) or withdrawal (изъятие) registered with the OFD.</summary>
+public sealed record FiscalMoneyRequest(decimal Amount, bool Deposit, string Reference);
+
+/// <param name="ShiftNumber">OFD shift number, when the OFD returns one.</param>
+public sealed record FiscalShiftResult(bool Ok, bool Skipped, string? Message, string? ShiftNumber);
+
+/// <summary>One report line. Kind: "pair" (label … value), "text", "line" (---), "dline" (===), "blank".</summary>
+public sealed record ReportRow(string Kind, string? Label, string? Value, bool Bold);
+
+/// <summary>Non-sale slip (X/Z report, cash in/out); the agent lays it out like a receipt.</summary>
+public sealed record ReportDocument(string Title, string? Subtitle, string Heading, List<ReportRow> Rows, string? Footer);
+
+public sealed record PrintReportRequest(string? PrinterName, ReportDocument Report);

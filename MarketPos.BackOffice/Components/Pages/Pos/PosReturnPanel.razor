@@ -85,6 +85,10 @@
                 @(_sale.IsCard ? "Вернуть на карту" : "Вернуть наличными")
             </button>
         </div>
+        @if (!ShiftOpen)
+        {
+            <div class="text-danger mt-1">Смена закрыта: откройте смену, чтобы оформить возврат.</div>
+        }
         @if (_sale.IsCard && !Agent.IsOnline)
         {
             <div class="text-danger mt-1">Продажа по карте: для возврата нужен подключённый агент с терминалом.</div>
@@ -94,6 +98,11 @@
 
 @code {
     [Parameter] public EventCallback OnExit { get; set; }
+
+    /// <summary>Till whose open shift receives the return.</summary>
+    [Parameter] public Guid TillOid { get; set; }
+
+    [Parameter] public bool ShiftOpen { get; set; }
 
     private string _query = string.Empty;
     private string _reason = string.Empty;
@@ -109,7 +118,7 @@
 
     private bool CanSubmit =>
         !_busy && _sale != null && ReturnTotal > 0 && !string.IsNullOrWhiteSpace(_reason) &&
-        (!_sale.IsCard || Agent.IsOnline);
+        ShiftOpen && (!_sale.IsCard || Agent.IsOnline);
 
     protected override void OnInitialized() => Search();
 
@@ -229,7 +238,7 @@
                 return;
             }
 
-            ReturnResult result = Returns.CompleteReturn(quote);
+            ReturnResult result = Returns.CompleteReturn(quote, TillOid);
             if (!result.Ok)
             {
                 _error = "Возврат не сохранён: " + result.Message;

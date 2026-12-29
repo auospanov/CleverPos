@@ -12,6 +12,7 @@
 @inject OwnerSession Owner
 @inject ISaleAppService SaleService
 @inject IReturnAppService Returns
+@inject IShiftAppService Shifts
 @inject IDemoSeedAppService DemoSeed
 @inject LocalAgentClient Agent
 @inject AgentRegistry Registry
@@ -60,9 +61,13 @@
         </div>
     </div>
 }
-else if (_returnMode)
+else if (_shiftMode && _till != null)
 {
-    <PosReturnPanel OnExit="() => _returnMode = false" />
+    <PosShiftPanel Till="_till" OnExit="ExitShiftPanel" OnChanged="RefreshShift" />
+}
+else if (_returnMode && _till != null)
+{
+    <PosReturnPanel OnExit="ExitReturnPanel" TillOid="_till.Oid" ShiftOpen="ShiftReady" />
 }
 else
 {
@@ -87,6 +92,9 @@ else
                         }
                     </select>
                 }
+                <button class="pos-agent @(ShiftReady ? "ok" : "bad") btn btn-sm" @onclick="() => _shiftMode = true" disabled="@_busy" title="@_till?.Name">
+                    @ShiftLabel
+                </button>
                 <span class="pos-agent @(Agent.IsOnline ? "ok" : "bad")" title="@(Agent.Current?.Hello?.Machine)">
                     @(Agent.IsOnline ? $"Агент: {Agent.Current!.DeviceName}" : "Агент off")
                 </span>
@@ -115,6 +123,13 @@ else
             {
                 <div class="alert alert-success">@_status</div>
             }
+            @if (!ShiftReady)
+            {
+                <div class="alert alert-warning">
+                    @(_shift?.Expired == true ? "Смена длится больше 24 часов — закройте её." : "Смена закрыта — продажа невозможна.")
+                    <button class="btn btn-sm btn-warning ms-2" @onclick="() => _shiftMode = true">Смена</button>
+                </div>
+            }
             <ul class="cart-lines">
                 @foreach (CartLine line in _cart)
                 {
@@ -133,8 +148,8 @@ else
             </ul>
             <div class="pos-total">Итого: @CartTotal.ToString("0.00")</div>
             <div class="pos-pay">
-                <button class="btn btn-success btn-lg" disabled="@(_busy || _cart.Count == 0)" @onclick="PayCashAsync">Нал</button>
-                <button class="btn btn-primary btn-lg" disabled="@(_busy || _cart.Count == 0 || !Agent.IsOnline)" @onclick="PayCardAsync">Карта</button>
+                <button class="btn btn-success btn-lg" disabled="@(_busy || _cart.Count == 0 || !ShiftReady)" @onclick="PayCashAsync">Нал</button>
+                <button class="btn btn-primary btn-lg" disabled="@(_busy || _cart.Count == 0 || !Agent.IsOnline || !ShiftReady)" @onclick="PayCardAsync">Карта</button>
             </div>
             <button class="btn btn-outline-danger mt-2" @onclick="() => _returnMode = true" disabled="@_busy">Возврат</button>
             <button class="btn btn-link" @onclick="ClearCompany" disabled="@_busy">Сменить компанию</button>
@@ -150,6 +165,9 @@ else
     private string? _banner;
     private bool _busy;
     private bool _returnMode;
+    private bool _shiftMode;
+    private PosTill? _till;
+    private ShiftState? _shift;
     private string _query = string.Empty;
     private string _warehouseOidText = string.Empty;
     private Guid _warehouseOid;
@@ -161,8 +179,22 @@ else
     private string SelectedDeviceText
     {
         get => Agent.Current?.DeviceId.ToString() ?? string.Empty;
-        set => Agent.SelectedDeviceId = Guid.TryParse(value, out Guid id) ? id : null;
+        set
+        {
+            Agent.SelectedDeviceId = Guid.TryParse(value, out Guid id) ? id : null;
+            ResolveTill(force: true);
+        }
     }
+
+    private bool ShiftReady => _shift is { IsOpen: true, Expired: false };
+
+    private string ShiftLabel => _shift switch
+    {
+        null => "Смена…",
+        { IsOpen: false } => "Смена закрыта",
+        { Expired: true } => "Смена > 24 ч",
+        _ => $"Смена с {_shift.OpenedAt:HH:mm}"
+    };
 
     protected override async Task OnInitializedAsync()
     {
@@ -184,7 +216,15 @@ else
     {
         if (licenseId == Tenant.LicenseId)
         {
-            _ = InvokeAsync(StateHasChanged);
+            _ = InvokeAsync(() =>
+            {
+                if (Tenant.IsSelected)
+                {
+                    ResolveTill(force: false);
+                }
+
+                StateHasChanged();
+            });
         }
     }
 
@@ -245,6 +285,7 @@ else
 
     private void LoadSaleContext()
     {
+        ResolveTill(force: true);
         _warehouses = SaleService.ListWarehouses().ToList();
         WarehouseListItem? def = _warehouses.FirstOrDefault(w => w.IsDefault) ?? _warehouses.FirstOrDefault();
         if (def != null)
@@ -254,6 +295,55 @@ else
         }
 
         ReloadArticles();
+    }
+
+    /// <summary>
+    /// The till is the selected agent PC (or a shared browser till without an agent). While a shift is open the
+    /// till sticks, so an agent that drops for a moment does not move the cashier to another till.
+    /// </summary>
+    private void ResolveTill(bool force)
+    {
+        if (!force && _shift is { IsOpen: true })
+        {
+            return;
+        }
+
+        try
+        {
+            PosTill till = Agent.Current is AgentConnectionInfo a
+                ? Shifts.EnsureDeviceTill(a.DeviceId, a.DeviceName)
+                : Shifts.EnsureBrowserTill();
+            if (_till?.Oid != till.Oid)
+            {
+                _till = till;
+            }
+
+            RefreshShift();
+        }
+        catch (Exception ex)
+        {
+            _error = "Касса: " + ex.Message;
+        }
+    }
+
+    private void RefreshShift()
+    {
+        if (_till != null)
+        {
+            _shift = Shifts.GetState(_till.Oid);
+        }
+    }
+
+    private void ExitShiftPanel()
+    {
+        _shiftMode = false;
+        RefreshShift();
+    }
+
+    private void ExitReturnPanel()
+    {
+        _returnMode = false;
+        RefreshShift();
     }
 
     private void OnWarehouseChanged()
@@ -337,6 +427,13 @@ else
                 return;
             }
 
+            RefreshShift();
+            if (_till == null || !ShiftReady)
+            {
+                _error = _shift?.Expired == true ? "Смена длится больше 24 часов — закройте её." : "Смена закрыта. Откройте смену.";
+                return;
+            }
+
             // 1. Server-side pricing (browser prices are ignored).
             SaleQuote quote = SaleService.PrepareSale(new SaleRequest
             {
@@ -376,7 +473,7 @@ else
             }
 
             // 3. Save document + stock in one transaction.
-            SaleResult result = SaleService.CompleteSale(quote, rrn);
+            SaleResult result = SaleService.CompleteSale(quote, rrn, _till.Oid);
             if (!result.Ok)
             {
                 _error = "Продажа не сохранена: " + result.Message;
@@ -434,6 +531,9 @@ else
     private void ClearCompany()
     {
         _returnMode = false;
+        _shiftMode = false;
+        _till = null;
+        _shift = null;
         Tenant.Clear();
         _cart.Clear();
         _articles.Clear();

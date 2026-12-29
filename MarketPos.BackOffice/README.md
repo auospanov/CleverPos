@@ -47,6 +47,23 @@ Still returnable = sold − non-annulled credit notes per article (same rule as 
 Card sales are refunded on the terminal after the credit note is saved; if the refund fails, the credit note
 is annulled (status `A`) and the stock taken out again. Then the OFD return (OperationType 3) and the receipt.
 
+## Shifts (POS → «Смена»)
+
+Shifts are LogicPOS work sessions, so the desktop sees them: a `Day` period (shared by all tills) and one `Terminal`
+period per till in `pos_worksessionperiod`. A till is a `pos_configurationplaceterminal` row created per LocalAgent
+device (`HardwareId` `WEB-…`), or one shared «Веб-касса (браузер)» without an agent.
+
+- Sales and returns need an open shift of the till and are booked in the same transaction as the document:
+  `FINANCE_DOCUMENT` (+ `CASHDRAWER_IN` / `CASHDRAWER_OUT` for cash), like the desktop does.
+- A shift longer than 24 hours blocks sales until it is closed (OFD rule).
+- Cash in / out → `CASHDRAWER_IN` / `CASHDRAWER_OUT` without a document, sent to the OFD as `MoneyOperation`.
+  A withdrawal or a cash refund larger than the cash in the drawer is refused.
+- X report: on screen and printed, any time. Close: the cashier enters counted cash; a difference is booked as cash
+  in / out (as the desktop does), then `CASHDRAWER_CLOSE`, totals per payment method in `pos_worksessionperiodtotal`,
+  the OFD Z report, and the printed Z report.
+- The Day period is closed with the last web shift only if the web opened it; a day opened by the desktop is left to it.
+- Opening cash is not sent to the OFD (do a «Внесение» if the OFD must see it).
+
 ## Deploy
 
 ```bash
