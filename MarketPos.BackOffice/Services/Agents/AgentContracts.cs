@@ -44,9 +44,10 @@ public sealed record TerminalCancelResult(bool Ok, string? Message);
 /// <param name="UnitCode">Unit of measure by the national classifier: 796 = piece, 166 = kg.</param>
 public sealed record FiscalLine(string Name, decimal Quantity, decimal Price, decimal Total, decimal VatPercent, int UnitCode = 796);
 
-/// <param name="PaymentType">"cash" or "card".</param>
+/// <param name="PaymentType">"cash", "card" or "mixed" (part by card, the rest in cash).</param>
 /// <param name="DocumentNumber">Also the OFD idempotency key (ExternalCheckNumber): resending it never registers a second receipt.</param>
-/// <param name="Received">Cash handed over by the buyer when it is more than the total; the rest is the change.</param>
+/// <param name="Received">Cash handed over by the buyer when it is more than the cash due; the rest is the change.</param>
+/// <param name="CardAmount">Mixed payment only: the sum by card.</param>
 /// <param name="Basis">For returns: the registered sale receipt (required by cash register protocol 2.0.3+).</param>
 public sealed record FiscalRequest(
     string DocumentNumber,
@@ -54,7 +55,8 @@ public sealed record FiscalRequest(
     decimal Total,
     List<FiscalLine> Lines,
     FiscalReturnBasis? Basis = null,
-    decimal? Received = null);
+    decimal? Received = null,
+    decimal? CardAmount = null);
 
 public sealed record FiscalReturnBasis(DateTime Date, decimal Total, string CheckNumber, string RegistrationNumber, bool Offline);
 
@@ -84,6 +86,7 @@ public sealed record ReceiptLine(string Name, decimal Quantity, decimal Price, d
 /// <param name="FiscalNote">Shown when the receipt was not registered with the OFD.</param>
 /// <param name="Cashier">Cashier name printed on the receipt.</param>
 /// <param name="Received">Cash handed over, when there was change.</param>
+/// <param name="CardAmount">Mixed payment only: the sum by card; PaymentLabel and Received are then about the cash part.</param>
 /// <param name="IsCopy">Reprint: the receipt is marked «КОПИЯ».</param>
 public sealed record ReceiptDocument(
     string Title,
@@ -101,7 +104,8 @@ public sealed record ReceiptDocument(
     string? FiscalNote,
     string? Cashier = null,
     bool IsCopy = false,
-    decimal? Received = null);
+    decimal? Received = null,
+    decimal? CardAmount = null);
 
 public sealed record PrintReceiptRequest(string? PrinterName, ReceiptDocument Receipt);
 

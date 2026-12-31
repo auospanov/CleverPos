@@ -8,6 +8,11 @@ public static class PaymentTokens
 {
     public const string Money = "MONEY";
 
+    public const string Card = "CARD";
+
+    /// <summary>Web POS only: part by card, the rest in cash. Never stored as a payment method.</summary>
+    public const string Mixed = "MIXED";
+
     /// <summary>Preferred order when the web POS looks up the card payment method.</summary>
     public static readonly string[] CardAliases =
         { "CARD", "CREDIT_CARD", "DEBIT_CARD", "VISA", "CASH_MACHINE", "DEBIT", "CREDIT", "MB", "TPA" };

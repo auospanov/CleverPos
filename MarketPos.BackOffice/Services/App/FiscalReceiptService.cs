@@ -111,9 +111,11 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             q = q.Where(d => d.DocumentNumber.Contains(term));
         }
 
-        return q.OrderByDescending(d => d.Date)
+        List<WebFinDocumentFinanceMaster> docs = q.OrderByDescending(d => d.Date)
             .Take(Math.Clamp(take, 1, 200))
-            .ToList()
+            .ToList();
+        IReadOnlyDictionary<Guid, IReadOnlyList<PaymentPart>> payments = DocumentPayments.Of(uow, docs);
+        return docs
             .Select(d => new FiscalReceiptItem(
                 d.Oid,
                 d.DocumentNumber,
@@ -121,7 +123,7 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
                 IsReturn(d),
                 d.DocumentStatusStatus == "A",
                 d.TotalFinal,
-                d.PaymentMethod?.Designation ?? string.Empty,
+                DocumentPayments.Label(payments[d.Oid]),
                 d.CreatedWhere?.Designation,
                 FiscalMark.Parse(d.Notes)))
             .ToList();
@@ -196,7 +198,8 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
         }
 
         bool isReturn = IsReturn(doc);
-        bool isCard = PaymentTokens.IsCard(doc.PaymentMethod?.Token);
+        (string paidBy, decimal? cardPart) = PaidBy(uow, doc);
+        bool isCard = paidBy == "card";
         List<WebFinDocumentFinanceDetail> details = Details(uow, documentOid);
         WebFinWarehouse? warehouse = details
             .Select(d => Guid.TryParse(d.Warehouse, out Guid w) ? uow.GetObjectByKey<WebFinWarehouse>(w) : null)
@@ -221,7 +224,8 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             mark.Number != null ? null : "Чек не фискализирован",
             doc.CreatedBy != null ? PosOperatorGate.DisplayName(doc.CreatedBy) : null,
             copy,
-            Received(doc));
+            Received(doc, cardPart),
+            cardPart);
     }
 
     /// <summary>1, 2, 4 … 60 minutes after the previous attempt.</summary>
@@ -346,13 +350,15 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             }
         }
 
+        (string paidBy, decimal? cardPart) = PaidBy(uow, doc);
         FiscalRequest request = new(
             doc.DocumentNumber,
-            PaymentTokens.IsCard(doc.PaymentMethod?.Token) ? "card" : "cash",
+            paidBy,
             doc.TotalFinal,
             Details(uow, oid).Select(d => new FiscalLine(d.Designation, d.Quantity, d.Price, d.TotalFinal, d.Vat, PosUnit.From(d.UnitMeasure).OkeiCode)).ToList(),
             basis,
-            Received(doc));
+            Received(doc, cardPart),
+            cardPart);
         return (request, isReturn, device.Value, null);
 
         static (FiscalRequest?, bool, Guid, FiscalResult?) Stop(FiscalResult r) => (null, false, default, r);
@@ -420,9 +426,18 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             .OrderBy(d => d.Ord)
             .ToList();
 
+    /// <summary>"card", "cash" or "mixed" with the sum by card.</summary>
+    private static (string PaidBy, decimal? CardPart) PaidBy(UnitOfWork uow, WebFinDocumentFinanceMaster doc)
+    {
+        IReadOnlyList<PaymentPart> parts = DocumentPayments.Of(uow, doc);
+        return parts.All(p => p.IsCard) ? ("card", null)
+            : parts.Any(p => p.IsCard) ? ("mixed", DocumentPayments.CardAmount(parts))
+            : ("cash", null);
+    }
+
     /// <summary>Cash handed over, when there was change; null for exact payment, cards, returns and older documents.</summary>
-    private static decimal? Received(WebFinDocumentFinanceMaster d) =>
-        !IsReturn(d) && d.TotalChange > 0 && d.TotalDelivery - d.TotalChange == d.TotalFinal ? d.TotalDelivery : null;
+    private static decimal? Received(WebFinDocumentFinanceMaster d, decimal? cardPart) =>
+        !IsReturn(d) && d.TotalChange > 0 && d.TotalDelivery - d.TotalChange == d.TotalFinal ? d.TotalDelivery - (cardPart ?? 0m) : null;
 
     private static string? UnitLabel(WebFinDocumentFinanceDetail d) =>
         PosUnit.From(d.UnitMeasure) is { OkeiCode: not 796 } unit ? unit.Label : null;

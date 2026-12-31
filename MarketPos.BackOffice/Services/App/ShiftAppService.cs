@@ -260,6 +260,8 @@ public sealed class ShiftAppService : IShiftAppService
         int salesCount = 0, returnsCount = 0;
         decimal salesTotal = 0m, returnsTotal = 0m, discounts = 0m;
         Dictionary<string, (string Name, decimal Sales, decimal Returns)> byPayment = new();
+        // A mixed payment is several movements of one receipt.
+        HashSet<Guid> seenDocuments = new();
 
         foreach (WebPosWorkSessionMovement m in movements)
         {
@@ -284,16 +286,17 @@ public sealed class ShiftAppService : IShiftAppService
                     (string name, decimal s, decimal r) = byPayment.TryGetValue(token, out var acc)
                         ? acc
                         : (m.PaymentMethod?.Designation ?? "Наличные", 0m, 0m);
+                    bool firstPart = m.DocumentFinanceMaster == null || seenDocuments.Add(m.DocumentFinanceMaster.Oid);
                     if (m.MovementAmount >= 0)
                     {
-                        salesCount++;
+                        salesCount += firstPart ? 1 : 0;
                         salesTotal += m.MovementAmount;
-                        discounts += m.DocumentFinanceMaster?.TotalDiscount ?? 0m;
+                        discounts += firstPart ? m.DocumentFinanceMaster?.TotalDiscount ?? 0m : 0m;
                         s += m.MovementAmount;
                     }
                     else
                     {
-                        returnsCount++;
+                        returnsCount += firstPart ? 1 : 0;
                         returnsTotal += -m.MovementAmount;
                         r += -m.MovementAmount;
                     }

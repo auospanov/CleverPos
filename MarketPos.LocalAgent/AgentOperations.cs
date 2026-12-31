@@ -345,6 +345,15 @@ internal sealed class AgentOperations
             return new FiscalResult(false, false, "Receipt has no lines.", null, null);
         }
 
+        bool mixed = string.Equals(body.PaymentType, "mixed", StringComparison.OrdinalIgnoreCase);
+        decimal byCard = mixed ? body.CardAmount ?? 0m
+            : string.Equals(body.PaymentType, "card", StringComparison.OrdinalIgnoreCase) ? body.Total
+            : 0m;
+        if (mixed && (byCard <= 0 || byCard >= body.Total))
+        {
+            return new FiscalResult(false, false, "Mixed payment without a valid card amount.", null, null);
+        }
+
         try
         {
             (WebkassaSession? wk, string? error) = await OpenWebkassaAsync(ct).ConfigureAwait(false);
@@ -353,10 +362,10 @@ internal sealed class AgentOperations
                 return new FiscalResult(false, false, error, null, null);
             }
 
-            // Webkassa OperationType: 2 = продажа, 3 = возврат продажи. PaymentType: 0 = наличные, 1 = карта.
-            int paymentType = string.Equals(body.PaymentType, "card", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-            // Webkassa takes the sum received from the buyer; Change = received - total.
-            decimal received = !isReturn && paymentType == 0 && body.Received > body.Total ? body.Received.Value : body.Total;
+            // Webkassa OperationType: 2 = продажа, 3 = возврат продажи. PaymentType: 0 = наличные, 1 = карта, each at most once.
+            // Webkassa takes the cash received from the buyer; Change = received - cash due.
+            decimal cashDue = body.Total - byCard;
+            decimal cash = !isReturn && cashDue > 0 && body.Received > cashDue ? body.Received.Value : cashDue;
             var check = new
             {
                 Token = wk.Token,
@@ -377,8 +386,10 @@ internal sealed class AgentOperations
                     PositionName = string.IsNullOrWhiteSpace(l.Name) ? "Товар" : l.Name,
                     UnitCode = l.UnitCode > 0 ? l.UnitCode : 796
                 }).ToArray(),
-                Payments = new[] { new { Sum = received, PaymentType = paymentType } },
-                Change = received - body.Total,
+                Payments = new[] { new { Sum = cash, PaymentType = 0 }, new { Sum = byCard, PaymentType = 1 } }
+                    .Where(p => p.Sum > 0 || (body.Total == 0 && p.PaymentType == 0))
+                    .ToArray(),
+                Change = cash - cashDue,
                 // 0 = positions and total to 2 decimals (2 would round every position to whole tenge).
                 RoundType = 0,
                 ReturnBasisDetails = isReturn && body.Basis is FiscalReturnBasis basis

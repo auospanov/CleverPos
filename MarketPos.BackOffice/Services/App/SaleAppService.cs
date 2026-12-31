@@ -164,9 +164,12 @@ public sealed class SaleAppService : ISaleAppService
             i.Article.Oid, i.Article.Code, i.Article.Designation, i.Line.Quantity, i.Line.Price, p.Total, p.Discount, p.OwnPercent)).ToList();
 
         string token = string.IsNullOrWhiteSpace(request.PaymentToken) ? "MONEY" : request.PaymentToken.Trim().ToUpperInvariant();
-        if (ResolvePaymentMethod(uow, token) == null)
+        foreach (string needed in token == PaymentTokens.Mixed ? new[] { PaymentTokens.Card, PaymentTokens.Money } : new[] { token })
         {
-            return SaleQuote.Fail($"В базе нет способа оплаты «{(PaymentTokens.IsCard(token) ? "карта" : token)}» (fin_configurationpaymentmethod).");
+            if (ResolvePaymentMethod(uow, needed) == null)
+            {
+                return SaleQuote.Fail($"В базе нет способа оплаты «{(PaymentTokens.IsCard(needed) ? "карта" : needed)}» (fin_configurationpaymentmethod).");
+            }
         }
 
         return new SaleQuote(
@@ -188,7 +191,12 @@ public sealed class SaleAppService : ISaleAppService
             return SaleResult.Fail("Invalid quote.");
         }
 
-        if (quote.Received is decimal received && (quote.IsCard || received < quote.Total))
+        if (quote.IsMixed ? MixedPayment.CheckCard(quote.Total, quote.CardAmount) != null : quote.CardPart != null)
+        {
+            return SaleResult.Fail("Не указано, сколько оплачено картой.");
+        }
+
+        if (quote.Received is decimal received && (quote.IsCard || received < quote.CashDue))
         {
             return SaleResult.Fail("Полученная сумма не подходит к этой оплате.");
         }
@@ -229,8 +237,12 @@ public sealed class SaleAppService : ISaleAppService
 
         WebFinWarehouse warehouse = uow.GetObjectByKey<WebFinWarehouse>(quote.WarehouseOid)
                                     ?? throw new InvalidOperationException("Warehouse not found.");
-        WebFinConfigurationPaymentMethod payMethod = ResolvePaymentMethod(uow, quote.PaymentToken)
-                                                  ?? throw new InvalidOperationException("Payment method not found.");
+        PaymentPart[] payments = quote.IsMixed
+            ? new[] { new PaymentPart(Method(PaymentTokens.Card), quote.CardAmount), new PaymentPart(Method(PaymentTokens.Money), quote.CashDue) }
+            : new[] { new PaymentPart(Method(quote.PaymentToken), quote.Total) };
+        WebFinConfigurationPaymentMethod Method(string token) =>
+            ResolvePaymentMethod(uow, token) ?? throw new InvalidOperationException("Payment method not found.");
+
         WebFinDocumentFinanceType? docType = uow.Query<WebFinDocumentFinanceType>()
             .FirstOrDefault(t => t.Acronym == "FS" || t.Acronym == "FR" || t.Acronym == "FT");
         WebCfgConfigurationCurrency? currency = uow.Query<WebCfgConfigurationCurrency>()
@@ -249,7 +261,8 @@ public sealed class SaleAppService : ISaleAppService
             DocumentNumber = docNumber,
             DocumentStatusStatus = "N",
             DocumentType = docType,
-            PaymentMethod = payMethod,
+            // Mixed: cash. The split itself is in the shift movements (DocumentPayments).
+            PaymentMethod = payments[^1].Method,
             Currency = currency,
             EntityName = "Final Consumer",
             EntityFiscalNumber = string.Empty,
@@ -259,7 +272,7 @@ public sealed class SaleAppService : ISaleAppService
             TotalDiscount = quote.Discount,
             Discount = quote.ReceiptDiscountPercent,
             TotalFinal = quote.Total,
-            TotalDelivery = quote.Received ?? quote.Total,
+            TotalDelivery = quote.CardPart is decimal byCard && quote.Received is decimal cash ? byCard + cash : quote.Received ?? quote.Total,
             TotalChange = quote.Change,
             Payed = true,
             PayedDate = now,
@@ -269,6 +282,7 @@ public sealed class SaleAppService : ISaleAppService
             DocumentStatusUser = Code30(cashier.CodeInternal),
             Disabled = false,
             Notes = $"Web POS · {quote.PaymentToken}" +
+                    (quote.IsMixed ? $" · карта {quote.CardAmount:0.00} + наличные {quote.CashDue:0.00}" : string.Empty) +
                     (string.IsNullOrWhiteSpace(paymentReference) ? string.Empty : $" · RRN {paymentReference}") +
                     $" · warehouse {warehouse.Code}" +
                     (quote.Discount > 0 ? $" · скидка {quote.Discount:0.00}" : string.Empty) +
@@ -331,7 +345,7 @@ public sealed class SaleAppService : ISaleAppService
             article.Accounting -= line.Quantity;
         }
 
-        ShiftLedger.RecordDocument(uow, shift, master, quote.Total, now, cashier);
+        ShiftLedger.RecordDocument(uow, shift, master, payments, isReturn: false, now, cashier);
 
         // UnitOfWork commits in one DB transaction; OptimisticLockField catches concurrent stock edits.
         uow.CommitChanges();
@@ -385,6 +399,8 @@ public sealed class SaleLineRequest
 public sealed class SaleRequest
 {
     public Guid WarehouseOid { get; set; }
+
+    /// <summary><see cref="PaymentTokens.Mixed"/> also needs <see cref="SaleQuote.WithCardPart"/>.</summary>
     public string PaymentToken { get; set; } = "MONEY";
     public List<SaleLineRequest> Lines { get; set; } = new();
 
@@ -418,24 +434,40 @@ public sealed record SaleQuote(
     IReadOnlyList<SaleQuoteLine> Lines,
     decimal Total,
     decimal? Received = null,
-    decimal ReceiptDiscountPercent = 0m)
+    decimal ReceiptDiscountPercent = 0m,
+    decimal? CardPart = null)
 {
     public decimal Discount => Lines.Sum(l => l.Discount);
 
     public bool IsCard => PaymentTokens.IsCard(PaymentToken);
 
-    public decimal Change => Received is decimal r ? r - Total : 0m;
+    public bool IsMixed => PaymentToken == PaymentTokens.Mixed;
 
-    /// <summary>Cash handed over by the buyer; null = exactly the total.</summary>
+    /// <summary>To charge on the terminal.</summary>
+    public decimal CardAmount => IsCard ? Total : CardPart ?? 0m;
+
+    /// <summary>To take in cash.</summary>
+    public decimal CashDue => Total - CardAmount;
+
+    public decimal Change => Received is decimal r ? r - CashDue : 0m;
+
+    /// <summary>Mixed payment only: the sum by card.</summary>
+    public SaleQuote WithCardPart(decimal card) =>
+        !Ok ? this
+        : !IsMixed ? Fail("Сумма по карте указывается только при смешанной оплате.")
+        : MixedPayment.CheckCard(Total, card) is string problem ? Fail(problem)
+        : this with { CardPart = card };
+
+    /// <summary>Cash handed over by the buyer; null = exactly the cash due.</summary>
     public SaleQuote WithReceived(decimal? received) =>
         !Ok || received == null ? this
-        : CheckReceived(Total, received.Value) is string problem ? Fail(problem)
+        : CheckReceived(CashDue, received.Value) is string problem ? Fail(problem)
         : this with { Received = received };
 
     /// <summary>Returns the problem, or null.</summary>
-    public static string? CheckReceived(decimal total, decimal received) =>
-        received < total ? $"Получено меньше суммы чека: не хватает {total - received:0.00}."
-        : received - total > PosNumbers.MaxChange ? "Слишком большая сумма — проверьте, что введено."
+    public static string? CheckReceived(decimal due, decimal received) =>
+        received < due ? $"Получено меньше, чем нужно: не хватает {due - received:0.00}."
+        : received - due > PosNumbers.MaxChange ? "Слишком большая сумма — проверьте, что введено."
         : null;
 
     public static SaleQuote Fail(string message) =>

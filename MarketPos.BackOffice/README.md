@@ -5,7 +5,7 @@ Blazor Server on **XPO**. One POS MySQL database per company; stores = `fin_ware
 | Path | App |
 |------|-----|
 | `/office` | BackOffice (articles, stock, documents, …) |
-| `/pos` | Web cash register (cart, cash/card, stock deduct) |
+| `/pos` | Web cash register (cart, cash / card / both, stock deduct) |
 
 ## Run locally
 
@@ -48,6 +48,9 @@ Rotating `AgentAuth:SigningKey` revokes all agent tokens.
   the OFD as its classifier code (kg = 166); other units go as pieces (796). Scales are not read: no weight barcodes yet.
 - Cash: «Нал» asks for the sum received (empty = exact) and shows the change; both are saved in `TotalDelivery` /
   `TotalChange`, printed and sent to the OFD. The shift's cash grows by the receipt total only.
+- Mixed: «Нал + карта» takes the sum by card or the cash (the other one is counted), charges the card part, then saves.
+  If the terminal declines, nothing is saved. The document's `PaymentMethod` is cash; the split is in the shift
+  movements, one `FINANCE_DOCUMENT` per method, so reports and the drawer are right on the desktop too. One card only.
 - «Отложить» keeps up to 30 receipts in this browser's local storage, per company. They survive a reload and a server
   restart, are visible to every cashier of this till but not to other tills, and are lost if the browser data is
   cleared. Prices are read again on opening; stock is not reserved.
@@ -58,7 +61,8 @@ A return is a LogicPOS credit note (type `NC`, Oid `fa924162-…`, created if mi
 each line has a `fin_documentfinancedetailreference` to it, stock goes back to the sale's warehouse.
 Still returnable = sold − non-annulled credit notes per article (same rule as the desktop).
 Card sales are refunded on the terminal after the credit note is saved; if the refund fails, the credit note
-is annulled (status `A`) and the stock taken out again. Then the OFD return (OperationType 3) and the receipt.
+is annulled (status `A`) and the stock taken out again. A mixed sale is returned to the card first, up to what it paid,
+and the rest in cash; the cashier hands out the cash only after the card refund went through. Then the OFD return (OperationType 3) and the receipt.
 
 ## Shifts (POS → «Смена»)
 
@@ -115,7 +119,7 @@ Percent or a sum in tenge, on a line and / or the whole receipt; the receipt dis
 
 Every web sale and return carries its OFD status as the last `ОФД …` segment of `fin_documentfinancemaster.Notes`
 (the web never alters the LogicPOS schema). It is written in the same transaction as the document:
-«ожидает» → number, registration number, time and QR link; «удержан» = card return whose refund is not confirmed.
+«ожидает» → number, registration number, time and QR link; «удержан» = return with a card part whose refund is not confirmed.
 
 - Not sent (no agent, no answer, OFD error) → the receipt stays in the queue. `FiscalRetryWorker` resends every minute
   and when an agent connects; after a failed attempt the pause grows from 1 minute to about an hour.

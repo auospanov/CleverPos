@@ -62,10 +62,12 @@ public sealed partial class ReturnAppService : IReturnAppService
             q = q.Where(d => d.DocumentNumber.Contains(term));
         }
 
-        return q.OrderByDescending(d => d.Date)
+        List<WebFinDocumentFinanceMaster> sales = q.OrderByDescending(d => d.Date)
             .Take(Math.Clamp(take, 1, 200))
-            .Select(d => new ReturnableSaleListItem(d.Oid, d.DocumentNumber, d.Date, d.TotalFinal,
-                d.PaymentMethod != null ? d.PaymentMethod.Designation : string.Empty))
+            .ToList();
+        IReadOnlyDictionary<Guid, IReadOnlyList<PaymentPart>> payments = DocumentPayments.Of(uow, sales);
+        return sales
+            .Select(d => new ReturnableSaleListItem(d.Oid, d.DocumentNumber, d.Date, d.TotalFinal, DocumentPayments.Label(payments[d.Oid])))
             .ToList();
     }
 
@@ -125,7 +127,7 @@ public sealed partial class ReturnAppService : IReturnAppService
             return ReturnQuote.Fail($"Сумма возврата {sum:0.00} больше остатка по чеку {sale.RemainingTotal:0.00}.");
         }
 
-        return new ReturnQuote(true, "ok", sale, reason.Length > 50 ? reason[..50] : reason, lines, sum);
+        return new ReturnQuote(true, "ok", sale, reason.Length > 50 ? reason[..50] : reason, lines, sum, sale.CardPartOf(sum));
     }
 
     public ReturnResult CompleteReturn(ReturnQuote quote, Guid terminalOid, PosActor actor)
@@ -252,7 +254,20 @@ public sealed partial class ReturnAppService : IReturnAppService
             }
         }
 
+        if (fresh.CardPartOf(quote.Total) != quote.CardAmount)
+        {
+            throw new InvalidOperationException("По этому чеку только что был другой возврат, суммы на карту и наличными изменились. Обновите чек.");
+        }
+
         WebFinDocumentFinanceMaster sale = uow.GetObjectByKey<WebFinDocumentFinanceMaster>(fresh.SaleOid)!;
+        IReadOnlyList<PaymentPart> paid = DocumentPayments.Of(uow, sale);
+        PaymentPart[] refunds = new[]
+            {
+                new PaymentPart(paid.FirstOrDefault(p => p.IsCard)?.Method, quote.CardAmount),
+                new PaymentPart((paid.FirstOrDefault(p => !p.IsCard) ?? paid[0]).Method, quote.CashAmount)
+            }
+            .Where(p => p.Amount > 0)
+            .ToArray();
         WebFinDocumentFinanceType ncType = EnsureCreditNoteType(uow);
         WebFinWarehouse? warehouse = fresh.WarehouseOid is Guid wid ? uow.GetObjectByKey<WebFinWarehouse>(wid) : null;
         warehouse ??= uow.Query<WebFinWarehouse>().Where(w => !w.Disabled).OrderByDescending(w => w.IsDefault).FirstOrDefault();
@@ -270,7 +285,7 @@ public sealed partial class ReturnAppService : IReturnAppService
             DocumentStatusStatus = "N",
             DocumentType = ncType,
             DocumentParent = sale,
-            PaymentMethod = sale.PaymentMethod,
+            PaymentMethod = refunds[^1].Method,
             Currency = sale.Currency,
             EntityName = sale.EntityName,
             EntityFiscalNumber = sale.EntityFiscalNumber,
@@ -288,7 +303,7 @@ public sealed partial class ReturnAppService : IReturnAppService
             // LogicPOS shows the reason from Notes on credit notes.
             Notes = $"{quote.Reason} · возврат по {sale.DocumentNumber} · Web POS · " +
                     // A card return is annulled if the terminal refuses the refund, so it must not go to the OFD before that.
-                    (PaymentTokens.IsCard(sale.PaymentMethod?.Token) ? FiscalMark.Held : FiscalMark.Pending)
+                    (quote.CardAmount > 0 ? FiscalMark.Held : FiscalMark.Pending)
         };
 
         uint ord = 1;
@@ -332,16 +347,17 @@ public sealed partial class ReturnAppService : IReturnAppService
             MoveStock(uow, article, warehouse, line.Quantity);
         }
 
-        if (PaymentTokens.IsCash(sale.PaymentMethod?.Token))
+        decimal cash = refunds.Where(p => p.IsCash).Sum(p => p.Amount);
+        if (cash > 0)
         {
             decimal inDrawer = ShiftLedger.ExpectedCash(ShiftLedger.LoadMovements(uow, new[] { shift.Oid }));
-            if (inDrawer < quote.Total)
+            if (inDrawer < cash)
             {
-                throw new InvalidOperationException($"В кассе {inDrawer:0.00} наличных — не хватает на возврат {quote.Total:0.00}. Сделайте внесение.");
+                throw new InvalidOperationException($"В кассе {inDrawer:0.00} наличных — не хватает на возврат {cash:0.00}. Сделайте внесение.");
             }
         }
 
-        ShiftLedger.RecordDocument(uow, shift, nc, -quote.Total, now, cashier);
+        ShiftLedger.RecordDocument(uow, shift, nc, refunds, isReturn: true, now, cashier);
 
         // Touch the sale so two tills returning the same receipt at once hit OptimisticLockField.
         sale.UpdatedAt = now;
@@ -400,8 +416,12 @@ public sealed partial class ReturnAppService : IReturnAppService
             .Select(d => Guid.TryParse(d.Warehouse, out Guid w) ? w : (Guid?)null)
             .FirstOrDefault(w => w != null);
 
-        string token = sale.PaymentMethod?.Token?.ToUpperInvariant() ?? "MONEY";
-        bool isCard = PaymentTokens.IsCard(token);
+        IReadOnlyList<PaymentPart> paid = DocumentPayments.Of(uow, sale);
+        decimal cardPaid = DocumentPayments.CardAmount(paid);
+        decimal cardReturned = cardPaid == 0
+            ? 0m
+            : DocumentPayments.Of(uow, returnedDetails.Select(d => d.DocumentMaster!).Distinct().ToList())
+                .Values.Sum(DocumentPayments.CardAmount);
         Match rrn = RrnRegex().Match(sale.Notes ?? string.Empty);
 
         return new ReturnableSale(
@@ -410,8 +430,8 @@ public sealed partial class ReturnAppService : IReturnAppService
             sale.Date,
             sale.TotalFinal,
             sale.TotalFinal - returnedDetails.Sum(d => d.TotalFinal),
-            sale.PaymentMethod?.Designation ?? token,
-            isCard,
+            DocumentPayments.Label(paid) is { Length: > 0 } label ? label : "Наличные",
+            Math.Max(0m, cardPaid - cardReturned),
             rrn.Success ? rrn.Groups[1].Value : null,
             warehouseOid,
             lines);
@@ -513,10 +533,17 @@ public sealed record ReturnableSale(
     decimal Total,
     decimal RemainingTotal,
     string PaymentLabel,
-    bool IsCard,
+    decimal CardLeft,
     string? Rrn,
     Guid? WarehouseOid,
-    IReadOnlyList<ReturnableLine> Lines);
+    IReadOnlyList<ReturnableLine> Lines)
+{
+    /// <summary>
+    /// How much of a return goes back to the card: the card first, up to what it paid, then cash —
+    /// so card money never leaves the drawer as cash.
+    /// </summary>
+    public decimal CardPartOf(decimal amount) => Math.Min(amount, CardLeft);
+}
 
 public sealed class ReturnLineRequest
 {
@@ -539,8 +566,11 @@ public sealed record ReturnQuote(
     ReturnableSale? Sale,
     string Reason,
     IReadOnlyList<ReturnQuoteLine> Lines,
-    decimal Total)
+    decimal Total,
+    decimal CardAmount = 0m)
 {
+    public decimal CashAmount => Total - CardAmount;
+
     public static ReturnQuote Fail(string message) =>
         new(false, message, null, string.Empty, Array.Empty<ReturnQuoteLine>(), 0m);
 }

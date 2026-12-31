@@ -133,10 +133,16 @@ internal sealed class ReceiptFormatter
         b.Bold(true);
         b.Line(Pair("ИТОГО", Money(r.Total)));
         b.Bold(false);
-        b.Line(Pair(r.PaymentLabel, Money(r.Received ?? r.Total)));
-        if (r.Received > r.Total)
+        decimal due = r.Total - (r.CardAmount ?? 0m);
+        if (r.CardAmount is decimal byCard)
         {
-            b.Line(Pair("Сдача", Money(r.Received.Value - r.Total)));
+            b.Line(Pair(r.IsReturn ? "Возврат на карту" : "Карта", Money(byCard)));
+        }
+
+        b.Line(Pair(r.PaymentLabel, Money(r.Received ?? due)));
+        if (r.Received > due)
+        {
+            b.Line(Pair("Сдача", Money(r.Received.Value - due)));
         }
 
         if (!string.IsNullOrWhiteSpace(r.Rrn))

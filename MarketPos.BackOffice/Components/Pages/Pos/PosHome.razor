@@ -243,7 +243,43 @@ else
                 </div>
             }
             <div class="pos-total">Итого: @priced.Total.ToString("0.00")</div>
-            @if (_cashMode && CanPay)
+            @if (_mixedMode && CanPay)
+            {
+                MixedPayment mixed = Mixed;
+                <div class="pos-entry">
+                    <div class="text-muted small mb-2">Достаточно одной суммы — вторая посчитается сама.</div>
+                    <label class="w-100">
+                        С карты
+                        <input class="form-control form-control-lg" inputmode="decimal" autocomplete="off" placeholder="@(mixed.Problem == null ? mixed.Card.ToString("0.00") : "")" @ref="_cardInput"
+                               @bind="_cardPart" @bind:event="oninput" @onkeydown="OnMixedKey" disabled="@_busy" />
+                    </label>
+                    <label class="w-100 mt-2">
+                        Получено наличными
+                        <input class="form-control form-control-lg" inputmode="decimal" autocomplete="off" placeholder="@(mixed.Problem == null ? mixed.Cash.ToString("0.00") : "")" @ref="_cashInput"
+                               @bind="_received" @bind:event="oninput" @onkeydown="OnMixedKey" disabled="@_busy" />
+                    </label>
+                    @if (mixed.Problem == null)
+                    {
+                        <div class="mt-2">Карта <strong>@mixed.Card.ToString("0.00")</strong> + наличные <strong>@mixed.Cash.ToString("0.00")</strong></div>
+                        <div class="pos-change mt-1">Сдача: @mixed.Change.ToString("0.00")</div>
+                    }
+                    else if (_cardPart.Length + _received.Length > 0)
+                    {
+                        <div class="text-danger mt-2">@mixed.Problem</div>
+                    }
+                    <div class="d-flex gap-2 mt-2">
+                        <button class="btn btn-success flex-grow-1" @onclick="PayMixedAsync" disabled="@(_busy || mixed.Problem != null || !Agent.IsOnline)">
+                            @(mixed.Problem == null ? $"Списать {mixed.Card:0.00} с карты" : "Списать с карты")
+                        </button>
+                        <button class="btn btn-outline-secondary" @onclick="CancelCash" disabled="@_busy">Отмена</button>
+                    </div>
+                    @if (!Agent.IsOnline)
+                    {
+                        <div class="text-danger mt-2">Агент с терминалом не подключён.</div>
+                    }
+                </div>
+            }
+            else if (_cashMode && CanPay)
             {
                 <div class="pos-entry">
                     <label class="w-100">
@@ -276,6 +312,7 @@ else
                 <div class="pos-pay">
                     <button class="btn btn-success btn-lg" disabled="@(!CanPay)" @onclick="AskCash">Нал</button>
                     <button class="btn btn-primary btn-lg" disabled="@(!CanPay || !Agent.IsOnline)" @onclick="PayCardAsync">Карта</button>
+                    <button class="btn btn-outline-primary pos-pay-wide" disabled="@(!CanPay || !Agent.IsOnline)" @onclick="AskMixed">Нал + карта</button>
                 </div>
             }
             <div class="d-flex gap-2">
@@ -375,12 +412,13 @@ else
         _lockTimer?.Dispose();
     }
 
-    private enum FocusTarget { None, Search, Quantity, Discount, Cash }
+    private enum FocusTarget { None, Search, Quantity, Discount, Cash, Card }
 
     private ElementReference _searchInput;
     private ElementReference _qtyInput;
     private ElementReference _discInput;
     private ElementReference _cashInput;
+    private ElementReference _cardInput;
     private FocusTarget _focus;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -404,6 +442,7 @@ else
                     FocusTarget.Quantity => _qtyInput,
                     FocusTarget.Discount => _discInput,
                     FocusTarget.Cash => _cashInput,
+                    FocusTarget.Card => _cardInput,
                     _ => _searchInput
                 }).FocusAsync();
             }
@@ -1048,12 +1087,14 @@ else
         _receiptDiscount = null;
         _approvedPercent.Clear();
         _discountApprover = null;
-        _cashMode = false;
-        _received = string.Empty;
+        _cashMode = _mixedMode = false;
+        _received = _cardPart = string.Empty;
     }
 
     private bool _cashMode;
+    private bool _mixedMode;
     private string _received = string.Empty;
+    private string _cardPart = string.Empty;
 
     private bool CanPay => !_busy && _approval == null && _qty == null && _disc == null && _cart.Count > 0 && ShiftReady && Priced.Problem == null;
 
@@ -1074,11 +1115,43 @@ else
         return Task.CompletedTask;
     });
 
+    private Task AskMixed() => !Cashier.Touch() ? Task.CompletedTask : WithDiscountsApproved(() =>
+    {
+        _received = _cardPart = string.Empty;
+        _mixedMode = true;
+        _focus = FocusTarget.Card;
+        return Task.CompletedTask;
+    });
+
+    private MixedPayment Mixed
+    {
+        get
+        {
+            decimal card = 0m, cash = 0m;
+            bool hasCard = !string.IsNullOrWhiteSpace(_cardPart), hasCash = !string.IsNullOrWhiteSpace(_received);
+            return (hasCard && !PosNumbers.TryParse(_cardPart, 2, out card)) || (hasCash && !PosNumbers.TryParse(_received, 2, out cash))
+                ? new MixedPayment(0m, 0m, null, "Введите суммы числом.")
+                : MixedPayment.Resolve(CartTotal, hasCard ? card : null, hasCash ? cash : null);
+        }
+    }
+
+    private async Task OnMixedKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && CanPay && Agent.IsOnline && Mixed.Problem == null)
+        {
+            await PayMixedAsync();
+        }
+        else if (e.Key == "Escape")
+        {
+            CancelCash();
+        }
+    }
+
     private void SetReceived(decimal sum) => _received = sum.ToString("0.##");
 
     private void CancelCash()
     {
-        _cashMode = false;
+        _cashMode = _mixedMode = false;
         _focus = FocusTarget.Search;
     }
 
@@ -1146,7 +1219,7 @@ else
         _approval = null;
         _qty = null;
         _disc = null;
-        _cashMode = false;
+        _cashMode = _mixedMode = false;
         _shiftMode = false;
         _returnMode = false;
         _receiptsMode = false;
@@ -1181,11 +1254,17 @@ else
     private Task PayCashAsync() => ReceivedProblem == null ? WithDiscountsApproved(() => PayAsync("MONEY", ReceivedAmount)) : Task.CompletedTask;
     private Task PayCardAsync() => WithDiscountsApproved(() => PayAsync("CARD", null));
 
+    private Task PayMixedAsync() => Mixed.Problem != null ? Task.CompletedTask : WithDiscountsApproved(() =>
+    {
+        MixedPayment p = Mixed;
+        return p.Problem == null ? PayAsync(PaymentTokens.Mixed, p.Received, p.Card) : Task.CompletedTask;
+    });
+
     /// <summary>
     /// Price on the server → charge card → save in one transaction → (if save fails) reverse the charge
     /// → print → fiscalize. Money is never taken for a sale that was not recorded without an attempt to return it.
     /// </summary>
-    private async Task PayAsync(string paymentToken, decimal? received)
+    private async Task PayAsync(string paymentToken, decimal? received, decimal? cardPart = null)
     {
         if (_busy || !Cashier.Touch())
         {
@@ -1233,7 +1312,7 @@ else
                 return;
             }
 
-            quote = quote.WithReceived(received);
+            quote = (cardPart is decimal part ? quote.WithCardPart(part) : quote).WithReceived(received);
             if (!quote.Ok)
             {
                 _error = quote.Message;
@@ -1242,12 +1321,13 @@ else
 
             // 2. Card: charge before saving, keep RRN to reverse if saving fails.
             string? rrn = null;
-            if (quote.IsCard)
+            if (quote.CardAmount > 0)
             {
-                TerminalChargeResult charge = await Agent.ChargeTerminalAsync(quote.Total, "KZT", null, CancellationToken.None);
+                TerminalChargeResult charge = await Agent.ChargeTerminalAsync(quote.CardAmount, "KZT", null, CancellationToken.None);
                 if (!charge.Ok)
                 {
-                    _error = "Терминал: " + charge.Message;
+                    _error = $"Терминал: {charge.Message?.TrimEnd('.')}." +
+                             (quote.IsMixed ? " Чек не проведён: повторите оплату или верните покупателю наличные." : string.Empty);
                     return;
                 }
 
@@ -1265,10 +1345,15 @@ else
                 _error = "Продажа не сохранена: " + result.Message;
                 if (rrn != null)
                 {
-                    TerminalCancelResult cancel = await Agent.CancelChargeAsync(rrn, quote.Total, "KZT", CancellationToken.None);
+                    TerminalCancelResult cancel = await Agent.CancelChargeAsync(rrn, quote.CardAmount, "KZT", CancellationToken.None);
                     _error += cancel.Ok
                         ? " Оплата по карте отменена."
-                        : $" ВНИМАНИЕ: отмена оплаты не прошла (RRN {rrn}, {quote.Total:0.00}): {cancel.Message}. Верните деньги через терминал.";
+                        : $" ВНИМАНИЕ: отмена оплаты не прошла (RRN {rrn}, {quote.CardAmount:0.00}): {cancel.Message}. Верните деньги через терминал.";
+                }
+
+                if (quote.IsMixed)
+                {
+                    _error += " Верните покупателю и наличные.";
                 }
 
                 return;

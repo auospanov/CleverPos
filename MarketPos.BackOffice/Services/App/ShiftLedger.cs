@@ -6,7 +6,7 @@ namespace MarketPos.BackOffice.Services.App;
 /// <summary>
 /// Writes and reads LogicPOS work-session movements, the same way the desktop does
 /// (DocumentProcessingUtils.PersistFinanceDocumentWorkSession, WorkSessionProcessor):
-/// every paid document → FINANCE_DOCUMENT; cash documents also → CASHDRAWER_IN / CASHDRAWER_OUT with the payment method;
+/// every paid document → FINANCE_DOCUMENT, one per payment method; cash also → CASHDRAWER_IN / CASHDRAWER_OUT;
 /// manual deposits / withdrawals → CASHDRAWER_IN / CASHDRAWER_OUT without a document.
 /// </summary>
 public static class ShiftLedger
@@ -51,18 +51,23 @@ public static class ShiftLedger
     }
 
     /// <summary>
-    /// Books a paid document into the shift. <paramref name="signedAmount"/> is positive for a sale, negative for a refund.
+    /// Books a paid document into the shift: positive amounts for a sale, negative for a refund.
     /// Touches the shift so a concurrent close fails with a locking error instead of missing the document.
     /// </summary>
-    public static void RecordDocument(Session session, WebPosWorkSessionPeriod period, WebFinDocumentFinanceMaster doc, decimal signedAmount, DateTime now, WebSysUserDetail? user)
+    public static void RecordDocument(Session session, WebPosWorkSessionPeriod period, WebFinDocumentFinanceMaster doc, IReadOnlyList<PaymentPart> payments, bool isReturn, DateTime now, WebSysUserDetail? user)
     {
-        string description = $"{doc.DocumentNumber} : {(signedAmount >= 0 ? "Продажа" : "Возврат")}";
-        Add(session, period, EnsureType(session, WebPosWorkSessionMovementType.FinanceDocument), signedAmount, description, now, 1, user, doc);
-
-        if (PaymentTokens.IsCash(doc.PaymentMethod?.Token))
+        string description = $"{doc.DocumentNumber} : {(isReturn ? "Возврат" : "Продажа")}";
+        WebPosWorkSessionMovementType document = EnsureType(session, WebPosWorkSessionMovementType.FinanceDocument);
+        uint ord = 1;
+        foreach (PaymentPart part in payments)
         {
-            string drawer = signedAmount >= 0 ? WebPosWorkSessionMovementType.CashDrawerIn : WebPosWorkSessionMovementType.CashDrawerOut;
-            Add(session, period, EnsureType(session, drawer), signedAmount, description, now, 2, user, doc);
+            decimal amount = isReturn ? -part.Amount : part.Amount;
+            Add(session, period, document, amount, description, now, ord++, user, doc, part.Method);
+            if (part.IsCash)
+            {
+                string drawer = isReturn ? WebPosWorkSessionMovementType.CashDrawerOut : WebPosWorkSessionMovementType.CashDrawerIn;
+                Add(session, period, EnsureType(session, drawer), amount, description, now, ord++, user, doc, part.Method);
+            }
         }
 
         period.UpdatedAt = now;
@@ -77,7 +82,8 @@ public static class ShiftLedger
         DateTime now,
         uint ord,
         WebSysUserDetail? user,
-        WebFinDocumentFinanceMaster? doc = null)
+        WebFinDocumentFinanceMaster? doc = null,
+        WebFinConfigurationPaymentMethod? method = null)
     {
         return new WebPosWorkSessionMovement(session)
         {
@@ -93,7 +99,7 @@ public static class ShiftLedger
             WorkSessionMovementType = type,
             DocumentFinanceMaster = doc,
             DocumentFinanceType = doc?.DocumentType,
-            PaymentMethod = doc?.PaymentMethod,
+            PaymentMethod = method,
             Disabled = false
         };
     }

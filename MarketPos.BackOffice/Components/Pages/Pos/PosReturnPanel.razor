@@ -89,16 +89,20 @@
             <input class="form-control form-control-sm" style="max-width:320px" maxlength="50" placeholder="Причина возврата (обязательно)" @bind="_reason" @bind:event="oninput" disabled="@_busy" />
             <strong class="ms-auto">К возврату: @ReturnTotal.ToString("0.00")</strong>
             <button class="btn btn-danger" @onclick="ReturnAsync" disabled="@(!CanSubmit)">
-                @(_sale.IsCard ? "Вернуть на карту" : "Вернуть наличными")
+                @(CardPart == 0 ? "Вернуть наличными" : CashPart == 0 ? "Вернуть на карту" : "Вернуть на карту и наличными")
             </button>
         </div>
+        @if (CardPart > 0 && CashPart > 0)
+        {
+            <div class="mt-1 text-end">На карту <strong>@CardPart.ToString("0.00")</strong> + наличными <strong>@CashPart.ToString("0.00")</strong></div>
+        }
         @if (!ShiftOpen)
         {
             <div class="text-danger mt-1">Смена закрыта: откройте смену, чтобы оформить возврат.</div>
         }
-        @if (_sale.IsCard && !Agent.IsOnline)
+        @if (_sale.CardLeft > 0 && !Agent.IsOnline)
         {
-            <div class="text-danger mt-1">Продажа по карте: для возврата нужен подключённый агент с терминалом.</div>
+            <div class="text-danger mt-1">Чек оплачен картой: для возврата нужен подключённый агент с терминалом.</div>
         }
     }
 </div>
@@ -123,9 +127,12 @@
 
     private decimal ReturnTotal => _sale?.Lines.Sum(LineTotal) ?? 0m;
 
+    private decimal CardPart => _sale?.CardPartOf(ReturnTotal) ?? 0m;
+    private decimal CashPart => ReturnTotal - CardPart;
+
     private bool CanSubmit =>
         !_busy && _sale != null && ReturnTotal > 0 && !string.IsNullOrWhiteSpace(_reason) &&
-        ShiftOpen && (!_sale.IsCard || Agent.IsOnline);
+        ShiftOpen && (CardPart == 0 || Agent.IsOnline);
 
     protected override void OnInitialized() => Search();
 
@@ -279,15 +286,15 @@
                 return;
             }
 
-            if (quote.Sale!.IsCard)
+            if (quote.CardAmount > 0)
             {
                 TerminalChargeResult refund = await Agent.RefundTerminalAsync(
-                    quote.Total, "KZT", quote.Sale.Rrn, result.DocumentNumber, CancellationToken.None);
+                    quote.CardAmount, "KZT", quote.Sale!.Rrn, result.DocumentNumber, CancellationToken.None);
                 if (!refund.Ok)
                 {
                     bool annulled = Returns.AnnulReturn(result.ReturnOid!.Value, "Возврат на карту не прошёл", Cashier.Current?.UserOid);
                     _error = $"Возврат на карту не прошёл: {refund.Message}. " + (annulled
-                        ? "Документ возврата аннулирован, остатки восстановлены — деньги клиенту не возвращены."
+                        ? "Документ возврата аннулирован, остатки восстановлены — деньги клиенту не возвращены, наличные не выдавайте."
                         : $"ВНИМАНИЕ: не удалось аннулировать возврат {result.DocumentNumber} — аннулируйте его в офисе.");
                     return;
                 }
@@ -307,6 +314,9 @@
                 CancellationToken.None);
 
             _status = $"{result.Message} {result.DocumentNumber} на {quote.Total:0.00}" +
+                      (quote.CardAmount > 0 && quote.CashAmount > 0
+                          ? $" · на карту {quote.CardAmount:0.00}, выдайте наличными {quote.CashAmount:0.00}"
+                          : string.Empty) +
                       (PosReceipts.FiscalNumberOf(fiscal) is string fn ? $" · ОФД {fn}" : string.Empty);
             if (notes.Count > 0)
             {
@@ -315,7 +325,7 @@
 
             // Refresh: shows what is still returnable on this receipt (Open clears messages).
             (string? status, string? warning) = (_status, _warning);
-            Open(quote.Sale.SaleOid);
+            Open(quote.Sale!.SaleOid);
             (_status, _warning) = (status, warning);
             _reason = string.Empty;
         }
