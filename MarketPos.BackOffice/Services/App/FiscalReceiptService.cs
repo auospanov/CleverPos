@@ -210,7 +210,7 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             doc.Date,
             isReturn,
             isReturn ? doc.DocumentParent?.DocumentNumber : null,
-            details.Select(d => new ReceiptLine(d.Designation, d.Quantity, d.Price, d.TotalFinal)).ToList(),
+            details.Select(d => new ReceiptLine(d.Designation, d.Quantity, d.Price, d.TotalFinal, UnitLabel(d))).ToList(),
             doc.TotalFinal,
             isReturn
                 ? isCard ? "Возврат на карту" : "Возврат наличными"
@@ -220,7 +220,8 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             mark.Number != null ? mark.QrUrl : null,
             mark.Number != null ? null : "Чек не фискализирован",
             doc.CreatedBy != null ? PosOperatorGate.DisplayName(doc.CreatedBy) : null,
-            copy);
+            copy,
+            Received(doc));
     }
 
     /// <summary>1, 2, 4 … 60 minutes after the previous attempt.</summary>
@@ -349,8 +350,9 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             doc.DocumentNumber,
             PaymentTokens.IsCard(doc.PaymentMethod?.Token) ? "card" : "cash",
             doc.TotalFinal,
-            Details(uow, oid).Select(d => new FiscalLine(d.Designation, d.Quantity, d.Price, d.TotalFinal, d.Vat)).ToList(),
-            basis);
+            Details(uow, oid).Select(d => new FiscalLine(d.Designation, d.Quantity, d.Price, d.TotalFinal, d.Vat, PosUnit.From(d.UnitMeasure).OkeiCode)).ToList(),
+            basis,
+            Received(doc));
         return (request, isReturn, device.Value, null);
 
         static (FiscalRequest?, bool, Guid, FiscalResult?) Stop(FiscalResult r) => (null, false, default, r);
@@ -417,6 +419,13 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             .Where(d => d.DocumentMaster != null && d.DocumentMaster.Oid == oid && !d.Disabled)
             .OrderBy(d => d.Ord)
             .ToList();
+
+    /// <summary>Cash handed over, when there was change; null for exact payment, cards, returns and older documents.</summary>
+    private static decimal? Received(WebFinDocumentFinanceMaster d) =>
+        !IsReturn(d) && d.TotalChange > 0 && d.TotalDelivery - d.TotalChange == d.TotalFinal ? d.TotalDelivery : null;
+
+    private static string? UnitLabel(WebFinDocumentFinanceDetail d) =>
+        PosUnit.From(d.UnitMeasure) is { OkeiCode: not 796 } unit ? unit.Label : null;
 
     private static bool IsReturn(WebFinDocumentFinanceMaster d) => d.DocumentType?.Oid == ReturnAppService.CreditNoteTypeOid;
 

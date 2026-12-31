@@ -309,6 +309,7 @@ public sealed partial class ReturnAppService : IReturnAppService
                 Code = article.Code,
                 Designation = line.Designation,
                 Quantity = line.Quantity,
+                UnitMeasure = article.UnitMeasure?.Acronym,
                 Price = line.UnitPrice,
                 Vat = 0m,
                 TotalNet = line.Total,

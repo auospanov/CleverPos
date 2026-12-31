@@ -15,9 +15,11 @@
 @inject CashierSession Cashier
 @inject IFiscalReceiptService Fiscal
 @inject FiscalQueueMonitor FiscalQueue
+@inject HeldReceiptStore HeldStore
 @inject IDemoSeedAppService DemoSeed
 @inject LocalAgentClient Agent
 @inject AgentRegistry Registry
+@inject BusinessClock Clock
 @inject IOptions<OwnerAuthClientOptions> OwnerAuthOpts
 
 <PageTitle>MarketPos POS</PageTitle>
@@ -79,7 +81,7 @@ else if (!Cashier.IsLoggedIn)
 }
 else if (_shiftMode && _till != null)
 {
-    <PosShiftPanel Till="_till" OnExit="ExitShiftPanel" OnChanged="RefreshShift" />
+    <PosShiftPanel Till="_till" HeldCount="_held.Count" OnExit="ExitShiftPanel" OnChanged="RefreshShift" />
 }
 else if (_returnMode && _till != null)
 {
@@ -101,7 +103,7 @@ else
                         <option value="@w.Oid">@w.Designation</option>
                     }
                 </select>
-                <input class="form-control form-control-sm" style="max-width:220px" placeholder="Поиск / штрихкод" @bind="_query" @bind:event="oninput" @onkeydown="OnSearchKey" />
+                <input class="form-control form-control-sm" style="max-width:220px" placeholder="Поиск / штрихкод" title="Количество можно указать перед звёздочкой: 3*штрихкод" @ref="_searchInput" @bind="_query" @bind:event="oninput" @onkeydown="OnSearchKey" />
                 <button class="btn btn-sm btn-outline-secondary" @onclick="ReloadArticles" disabled="@_busy">Найти</button>
                 @if (Agent.OnlineAgents.Count > 1)
                 {
@@ -128,9 +130,9 @@ else
             <div class="pos-articles">
                 @foreach (PosArticleItem a in _articles)
                 {
-                    <button class="pos-article" @onclick="() => AddToCart(a)" disabled="@_busy">
+                    <button class="pos-article" @onclick="() => AddToCart(a)" disabled="@(_busy || _approval != null)">
                         <div class="name">@a.Designation</div>
-                        <div class="meta">@a.Code · @a.Price1.ToString("0.00")</div>
+                        <div class="meta">@a.Code · @a.Price1.ToString("0.00")@(a.Measured ? " / " + a.Unit : "")</div>
                     </button>
                 }
             </div>
@@ -149,6 +151,10 @@ else
             {
                 <div class="alert alert-success">@_status</div>
             }
+            @if (_lastChange > 0)
+            {
+                <div class="pos-change">Сдача: @_lastChange.ToString("0.00")</div>
+            }
             @if (_approval != null)
             {
                 <PosApproval Permission="@_approval.Permission" OnApproved="RunApproved" OnCancel="() => _approval = null" />
@@ -160,27 +166,106 @@ else
                     <button class="btn btn-sm btn-warning ms-2" @onclick="() => _shiftMode = true">Смена</button>
                 </div>
             }
+            @if (_qty != null)
+            {
+                <div class="pos-entry">
+                    <div><strong>@_qty.Name</strong> — @(_qty.Line == null ? "сколько" : "новое количество"), @_qty.Unit</div>
+                    <div class="d-flex gap-2 mt-1">
+                        <input class="form-control" inputmode="decimal" autocomplete="off" placeholder="0,000" @ref="_qtyInput"
+                               @bind="_qty.Text" @bind:event="oninput" @onkeydown="OnQtyKey" disabled="@_busy" />
+                        <button class="btn btn-primary" @onclick="ConfirmQty" disabled="@_busy">OK</button>
+                        <button class="btn btn-outline-secondary" @onclick="CancelQty" disabled="@_busy">Отмена</button>
+                    </div>
+                    @if (_qty.Error != null)
+                    {
+                        <div class="text-danger small mt-1">@_qty.Error</div>
+                    }
+                </div>
+            }
             <ul class="cart-lines">
                 @foreach (CartLine line in _cart)
                 {
                     <li>
                         <div>
                             <strong>@line.Designation</strong>
-                            <div class="meta">@line.Price.ToString("0.00") × @line.Quantity.ToString("0.###")</div>
+                            <div class="meta">
+                                @line.Price.ToString("0.00") ×
+                                <button class="pos-qty" title="Изменить количество" @onclick="() => EditQty(line)" disabled="@(_busy || _approval != null)">@line.Quantity.ToString("0.###") @line.Unit</button>
+                                = @line.LineTotal.ToString("0.00")
+                            </div>
                         </div>
                         <div class="cart-actions">
-                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => ChangeQty(line, -1)" disabled="@_busy">−</button>
-                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => ChangeQty(line, 1)" disabled="@_busy">+</button>
+                            @if (!line.Measured)
+                            {
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => SetQuantity(line, line.Quantity - 1)" disabled="@_busy">−</button>
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => SetQuantity(line, line.Quantity + 1)" disabled="@_busy">+</button>
+                            }
                             <button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveLine(line)" disabled="@_busy">×</button>
                         </div>
                     </li>
                 }
             </ul>
             <div class="pos-total">Итого: @CartTotal.ToString("0.00")</div>
-            <div class="pos-pay">
-                <button class="btn btn-success btn-lg" disabled="@(_busy || _approval != null || _cart.Count == 0 || !ShiftReady)" @onclick="PayCashAsync">Нал</button>
-                <button class="btn btn-primary btn-lg" disabled="@(_busy || _approval != null || _cart.Count == 0 || !Agent.IsOnline || !ShiftReady)" @onclick="PayCardAsync">Карта</button>
+            @if (_cashMode && CanPay)
+            {
+                <div class="pos-entry">
+                    <label class="w-100">
+                        Получено от покупателя
+                        <input class="form-control form-control-lg" inputmode="decimal" autocomplete="off" placeholder="@CartTotal.ToString("0.00") — без сдачи" @ref="_cashInput"
+                               @bind="_received" @bind:event="oninput" @onkeydown="OnCashKey" disabled="@_busy" />
+                    </label>
+                    <div class="d-flex flex-wrap gap-1 mt-2">
+                        @foreach (decimal sum in PosNumbers.CashSuggestions(CartTotal))
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => SetReceived(sum)" disabled="@_busy">@sum.ToString("0")</button>
+                        }
+                    </div>
+                    @if (ReceivedProblem is string problem)
+                    {
+                        <div class="text-danger mt-2">@problem</div>
+                    }
+                    else
+                    {
+                        <div class="pos-change mt-2">Сдача: @(((ReceivedAmount ?? CartTotal) - CartTotal).ToString("0.00"))</div>
+                    }
+                    <div class="d-flex gap-2 mt-2">
+                        <button class="btn btn-success flex-grow-1" @onclick="PayCashAsync" disabled="@(_busy || ReceivedProblem != null)">Принять оплату</button>
+                        <button class="btn btn-outline-secondary" @onclick="CancelCash" disabled="@_busy">Отмена</button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div class="pos-pay">
+                    <button class="btn btn-success btn-lg" disabled="@(!CanPay)" @onclick="AskCash">Нал</button>
+                    <button class="btn btn-primary btn-lg" disabled="@(!CanPay || !Agent.IsOnline)" @onclick="PayCardAsync">Карта</button>
+                </div>
+            }
+            <div class="d-flex gap-2">
+                <button class="btn btn-outline-secondary flex-grow-1" @onclick="HoldAsync" disabled="@(_busy || _approval != null || _qty != null || _cart.Count == 0)">Отложить</button>
+                @if (_held.Count > 0)
+                {
+                    <button class="btn btn-outline-primary flex-grow-1" @onclick="() => _showHeld = !_showHeld" disabled="@_busy">Отложенные: @_held.Count</button>
+                }
             </div>
+            @if (_showHeld && _held.Count > 0)
+            {
+                <ul class="cart-lines pos-held">
+                    @foreach (HeldReceipt h in _held.OrderByDescending(x => x.At))
+                    {
+                        <li @key="h.Id">
+                            <div>
+                                <strong>@h.Total.ToString("0.00")</strong> · @h.At.ToString("dd.MM HH:mm")
+                                <div class="meta">@h.Title@(h.Lines.Count > 1 ? $" и ещё {h.Lines.Count - 1}" : "") · @h.Cashier</div>
+                            </div>
+                            <div class="cart-actions">
+                                <button class="btn btn-sm btn-primary" title="@(_cart.Count > 0 ? "Сначала завершите или отложите текущий чек" : null)" @onclick="() => ResumeAsync(h)" disabled="@(_busy || _approval != null || _cart.Count > 0)">Открыть</button>
+                                <button class="btn btn-sm btn-outline-danger" title="Удалить" @onclick="() => DeleteHeld(h)" disabled="@(_busy || _approval != null)">×</button>
+                            </div>
+                        </li>
+                    }
+                </ul>
+            }
             <button class="btn btn-outline-danger mt-2" @onclick="() => _returnMode = true" disabled="@_busy">Возврат</button>
             <button class="btn btn-outline-secondary mt-2" @onclick="() => _receiptsMode = true" disabled="@_busy">Чеки</button>
             <button class="btn btn-link" @onclick="ClearCompany" disabled="@_busy">Сменить компанию</button>
@@ -199,6 +284,7 @@ else
     private bool _shiftMode;
     private bool _receiptsMode;
     private int _unsent;
+    private decimal _lastChange;
     private PosTill? _till;
     private ShiftState? _shift;
     private string _query = string.Empty;
@@ -250,6 +336,43 @@ else
         Registry.Changed -= OnAgentsChanged;
         FiscalQueue.Changed -= OnFiscalQueueChanged;
         _lockTimer?.Dispose();
+    }
+
+    private enum FocusTarget { None, Search, Quantity, Cash }
+
+    private ElementReference _searchInput;
+    private ElementReference _qtyInput;
+    private ElementReference _cashInput;
+    private FocusTarget _focus;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Browser storage is reachable only after the page is live.
+        if (Tenant.IsSelected && !_heldLoaded)
+        {
+            _heldLoaded = true;
+            await ReloadHeldAsync();
+            StateHasChanged();
+        }
+
+        FocusTarget target = _focus;
+        _focus = FocusTarget.None;
+        if (target != FocusTarget.None)
+        {
+            try
+            {
+                await (target switch
+                {
+                    FocusTarget.Quantity => _qtyInput,
+                    FocusTarget.Cash => _cashInput,
+                    _ => _searchInput
+                }).FocusAsync();
+            }
+            catch (Exception)
+            {
+                // The field is gone already (panel switched, page closed).
+            }
+        }
     }
 
     private void OnFiscalQueueChanged(Guid licenseId)
@@ -352,6 +475,7 @@ else
         // From here the background worker can resend this company's receipts.
         FiscalQueue.Remember(Tenant);
         RefreshUnsent();
+        _heldLoaded = false;
         ResolveTill(force: true);
         _warehouses = SaleService.ListWarehouses().ToList();
         WarehouseListItem? def = _warehouses.FirstOrDefault(w => w.IsDefault) ?? _warehouses.FirstOrDefault();
@@ -423,7 +547,7 @@ else
 
     private void ReloadArticles()
     {
-        _articles = SaleService.SearchArticles(_query).ToList();
+        _articles = SaleService.SearchArticles(PosNumbers.SplitMultiplier(_query).Term).ToList();
     }
 
     private void OnSearchKey(KeyboardEventArgs e)
@@ -434,7 +558,7 @@ else
         }
 
         ReloadArticles();
-        if (_articles.Count == 1)
+        if (_articles.Count == 1 && _approval == null)
         {
             AddToCart(_articles[0]);
             _query = string.Empty;
@@ -449,34 +573,124 @@ else
             return;
         }
 
+        decimal? typed = PosNumbers.SplitMultiplier(_query).Quantity;
+        if (typed != null)
+        {
+            // Used once: the next article is a single piece again.
+            _query = string.Empty;
+            ReloadArticles();
+        }
+
+        if (typed == null && a.Measured)
+        {
+            _qty = new QtyEntry(a.Designation, a.Unit, a, null);
+            _focus = FocusTarget.Quantity;
+            return;
+        }
+
+        _qty = null;
+        AddQuantity(a, typed ?? 1);
+    }
+
+    private void AddQuantity(PosArticleItem a, decimal quantity)
+    {
+        _lastChange = 0;
+        _status = null;
         CartLine? existing = _cart.FirstOrDefault(c => c.ArticleOid == a.Oid);
         if (existing != null)
         {
-            existing.Quantity += 1;
+            existing.Quantity += quantity;
         }
         else
         {
-            _cart.Add(new CartLine(a.Oid, a.Designation, a.Price1, 1));
+            _cart.Add(new CartLine(a, quantity));
         }
     }
 
-    private void ChangeQty(CartLine line, int delta)
+    /// <summary>Quantity typed for a new weighed article (Article) or for a line already on the receipt (Line).</summary>
+    private sealed class QtyEntry(string name, string unit, PosArticleItem? article, CartLine? line)
+    {
+        public string Name { get; } = name;
+        public string Unit { get; } = unit;
+        public PosArticleItem? Article { get; } = article;
+        public CartLine? Line { get; } = line;
+        public string Text { get; set; } = string.Empty;
+        public string? Error { get; set; }
+    }
+
+    private QtyEntry? _qty;
+
+    private void EditQty(CartLine line)
+    {
+        if (Cashier.Touch())
+        {
+            _qty = new QtyEntry(line.Designation, line.Unit, null, line);
+            _focus = FocusTarget.Quantity;
+        }
+    }
+
+    private void CancelQty()
+    {
+        _qty = null;
+        _focus = FocusTarget.Search;
+    }
+
+    private void OnQtyKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            ConfirmQty();
+        }
+        else if (e.Key == "Escape")
+        {
+            CancelQty();
+        }
+    }
+
+    private void ConfirmQty()
+    {
+        if (_qty == null || !Cashier.Touch())
+        {
+            return;
+        }
+
+        _qty.Error = !PosNumbers.TryParse(_qty.Text, PosNumbers.QuantityDecimals, out decimal q)
+            ? "Введите число, не больше трёх знаков после запятой."
+            : PosNumbers.CheckQuantity(q);
+        if (_qty.Error != null)
+        {
+            return;
+        }
+
+        QtyEntry entry = _qty;
+        CancelQty();
+        if (entry.Article != null)
+        {
+            AddQuantity(entry.Article, q);
+        }
+        else if (_cart.Contains(entry.Line!))
+        {
+            SetQuantity(entry.Line!, q);
+        }
+    }
+
+    private void SetQuantity(CartLine line, decimal quantity)
     {
         if (!Cashier.Touch())
         {
             return;
         }
 
-        if (delta > 0)
+        if (quantity >= line.Quantity)
         {
-            line.Quantity += delta;
+            line.Quantity = quantity;
             return;
         }
 
         // Taking goods off the receipt needs TICKETLIST_DELETE (as on the desktop), else a supervisor PIN.
         WithPermission(PosPermissions.RemoveFromCart, _ =>
         {
-            line.Quantity += delta;
+            line.Quantity = quantity;
             if (line.Quantity <= 0)
             {
                 _cart.Remove(line);
@@ -495,6 +709,186 @@ else
                 _cart.Remove(line);
                 return Task.CompletedTask;
             });
+        }
+    }
+
+    private List<HeldReceipt> _held = new();
+    private bool _heldLoaded;
+    private bool _showHeld;
+
+    private async Task ReloadHeldAsync()
+    {
+        try
+        {
+            _held = await HeldStore.ListAsync();
+        }
+        catch (Exception)
+        {
+            _held = new();
+        }
+    }
+
+    private async Task HoldAsync()
+    {
+        if (_busy || _cart.Count == 0 || !Cashier.Touch())
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = _warning = _status = null;
+        try
+        {
+            string? problem = await HeldStore.AddAsync(new HeldReceipt(
+                Guid.NewGuid(),
+                Clock.Now,
+                Cashier.Current?.Name ?? string.Empty,
+                _cart[0].Designation,
+                CartTotal,
+                _cart.Select(l => new HeldLine(l.ArticleOid, l.Quantity)).ToList()));
+            if (problem != null)
+            {
+                _error = problem;
+                return;
+            }
+
+            ClearCart();
+            _status = "Чек отложен.";
+            _focus = FocusTarget.Search;
+        }
+        catch (Exception ex)
+        {
+            _error = "Чек не отложен: " + ex.Message;
+        }
+        finally
+        {
+            await ReloadHeldAsync();
+            _busy = false;
+        }
+    }
+
+    private async Task ResumeAsync(HeldReceipt held)
+    {
+        if (_busy || _cart.Count > 0 || !Cashier.Touch())
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = _warning = _status = null;
+        try
+        {
+            // Read the articles first: if the database fails, the receipt stays held.
+            Dictionary<Guid, PosArticleItem> articles = SaleService.GetArticles(held.Lines.Select(l => l.A).ToList())
+                .ToDictionary(a => a.Oid);
+            List<HeldLine> known = held.Lines.Where(l => articles.ContainsKey(l.A)).ToList();
+            if (known.Count == 0)
+            {
+                _error = "Товаров этого чека больше нет в продаже.";
+                return;
+            }
+
+            if (await HeldStore.TakeAsync(held.Id) == null)
+            {
+                _error = "Этот чек уже открыт в другой вкладке.";
+                return;
+            }
+
+            _lastChange = 0;
+            _qty = null;
+            _cart.AddRange(known.Select(l => new CartLine(articles[l.A], l.Q)));
+            _showHeld = false;
+            if (known.Count < held.Lines.Count)
+            {
+                _warning = $"Товаров нет в продаже, убрано из чека: {held.Lines.Count - known.Count}.";
+            }
+            else if (CartTotal != held.Total)
+            {
+                _warning = $"Цены изменились: было {held.Total:0.00}, стало {CartTotal:0.00}.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = "Чек не открыт: " + ex.Message;
+        }
+        finally
+        {
+            await ReloadHeldAsync();
+            _busy = false;
+        }
+    }
+
+    /// <summary>Same right as taking goods off the receipt.</summary>
+    private void DeleteHeld(HeldReceipt held)
+    {
+        if (Cashier.Touch())
+        {
+            WithPermission(PosPermissions.RemoveFromCart, async _ =>
+            {
+                try
+                {
+                    await HeldStore.TakeAsync(held.Id);
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                }
+
+                await ReloadHeldAsync();
+                StateHasChanged();
+            });
+        }
+    }
+
+    private void ClearCart()
+    {
+        _cart.Clear();
+        _qty = null;
+        _cashMode = false;
+        _received = string.Empty;
+    }
+
+    private bool _cashMode;
+    private string _received = string.Empty;
+
+    private bool CanPay => !_busy && _approval == null && _qty == null && _cart.Count > 0 && ShiftReady;
+
+    /// <summary>Null = nothing typed: paid exactly.</summary>
+    private decimal? ReceivedAmount =>
+        !string.IsNullOrWhiteSpace(_received) && PosNumbers.TryParse(_received, 2, out decimal r) ? r : null;
+
+    private string? ReceivedProblem =>
+        string.IsNullOrWhiteSpace(_received) ? null
+        : ReceivedAmount is decimal r ? SaleQuote.CheckReceived(CartTotal, r)
+        : "Введите сумму числом.";
+
+    private void AskCash()
+    {
+        if (Cashier.Touch())
+        {
+            _received = string.Empty;
+            _cashMode = true;
+            _focus = FocusTarget.Cash;
+        }
+    }
+
+    private void SetReceived(decimal sum) => _received = sum.ToString("0.##");
+
+    private void CancelCash()
+    {
+        _cashMode = false;
+        _focus = FocusTarget.Search;
+    }
+
+    private async Task OnCashKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && CanPay && ReceivedProblem == null)
+        {
+            await PayCashAsync();
+        }
+        else if (e.Key == "Escape")
+        {
+            CancelCash();
         }
     }
 
@@ -533,7 +927,8 @@ else
         // Another cashier does not inherit the previous receipt.
         if (_cartOwner != op.UserOid)
         {
-            _cart.Clear();
+            ClearCart();
+            _lastChange = 0;
             _approval = null;
         }
 
@@ -547,6 +942,8 @@ else
     {
         _lockedName = Cashier.Current?.Name;
         _approval = null;
+        _qty = null;
+        _cashMode = false;
         _shiftMode = false;
         _returnMode = false;
         _receiptsMode = false;
@@ -575,14 +972,14 @@ else
 
     private decimal CartTotal => _cart.Sum(l => l.LineTotal);
 
-    private Task PayCashAsync() => PayAsync("MONEY");
-    private Task PayCardAsync() => PayAsync("CARD");
+    private Task PayCashAsync() => ReceivedProblem == null ? PayAsync("MONEY", ReceivedAmount) : Task.CompletedTask;
+    private Task PayCardAsync() => PayAsync("CARD", null);
 
     /// <summary>
     /// Price on the server → charge card → save in one transaction → (if save fails) reverse the charge
     /// → print → fiscalize. Money is never taken for a sale that was not recorded without an attempt to return it.
     /// </summary>
-    private async Task PayAsync(string paymentToken)
+    private async Task PayAsync(string paymentToken, decimal? received)
     {
         if (_busy || !Cashier.Touch())
         {
@@ -593,6 +990,7 @@ else
         _error = null;
         _warning = null;
         _status = null;
+        _lastChange = 0;
         try
         {
             if (_warehouseOid == Guid.Empty)
@@ -625,6 +1023,13 @@ else
             {
                 SyncCartPrices(quote);
                 _warning = $"Цены обновились, новая сумма {quote.Total:0.00}. Подтвердите оплату ещё раз.";
+                return;
+            }
+
+            quote = quote.WithReceived(received);
+            if (!quote.Ok)
+            {
+                _error = quote.Message;
                 return;
             }
 
@@ -662,6 +1067,11 @@ else
                 return;
             }
 
+            // The buyer waits for the change: show it before the slow OFD call.
+            _lastChange = quote.Change;
+            ClearCart();
+            StateHasChanged();
+
             // 4. OFD, then print with the fiscal number. The sale is already recorded; failures here are warnings.
             (FiscalResult fiscal, List<string> notes) = await PosReceipts.FiscalizeAndPrintAsync(
                 Fiscal,
@@ -677,7 +1087,7 @@ else
                 _warning = string.Join(" ", new[] { _warning }.Concat(notes).Where(s => !string.IsNullOrEmpty(s)));
             }
 
-            _cart.Clear();
+            _focus = FocusTarget.Search;
         }
         catch (Exception ex)
         {
@@ -714,23 +1124,30 @@ else
         _till = null;
         _shift = null;
         Tenant.Clear();
-        _cart.Clear();
+        ClearCart();
+        _lastChange = 0;
+        _held.Clear();
+        _showHeld = false;
         _articles.Clear();
         _warehouses.Clear();
     }
 
     private sealed class CartLine
     {
-        public CartLine(Guid articleOid, string designation, decimal price, decimal quantity)
+        public CartLine(PosArticleItem article, decimal quantity)
         {
-            ArticleOid = articleOid;
-            Designation = designation;
-            Price = price;
+            ArticleOid = article.Oid;
+            Designation = article.Designation;
+            Unit = article.Unit;
+            Measured = article.Measured;
+            Price = article.Price1;
             Quantity = quantity;
         }
 
         public Guid ArticleOid { get; }
         public string Designation { get; }
+        public string Unit { get; }
+        public bool Measured { get; }
         public decimal Price { get; set; }
         public decimal Quantity { get; set; }
         public decimal LineTotal => Math.Round(Price * Quantity, 2, MidpointRounding.AwayFromZero);

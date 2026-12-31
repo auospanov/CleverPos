@@ -39,6 +39,19 @@ claims: license, device). The server calls it with client results: print, termin
 Agents are tracked in memory — one web instance only (add a backplane before scaling out).
 Rotating `AgentAuth:SigningKey` revokes all agent tokens.
 
+## Selling: quantity, change, held receipts
+
+- Quantity: click it on the receipt line, or type it before the barcode: `3*4600001001`, `0,345*сыр`. Up to three
+  decimals. Lowering it needs `TICKETLIST_DELETE`, like removing a line.
+- Weighed goods: an article with the unit Kg, G, Lt, Mt, M2, M3 (`cfg_configurationunitmeasure.Acronym`) or
+  `UseWeighingBalance` asks for the quantity when added. The unit is saved on the document line, printed, and sent to
+  the OFD as its classifier code (kg = 166); other units go as pieces (796). Scales are not read: no weight barcodes yet.
+- Cash: «Нал» asks for the sum received (empty = exact) and shows the change; both are saved in `TotalDelivery` /
+  `TotalChange`, printed and sent to the OFD. The shift's cash grows by the receipt total only.
+- «Отложить» keeps up to 30 receipts in this browser's local storage, per company. They survive a reload and a server
+  restart, are visible to every cashier of this till but not to other tills, and are lost if the browser data is
+  cleared. Prices are read again on opening; stock is not reserved.
+
 ## Returns (POS → «Возврат»)
 
 A return is a LogicPOS credit note (type `NC`, Oid `fa924162-…`, created if missing): `DocumentParent` = the sale,

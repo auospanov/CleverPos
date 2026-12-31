@@ -114,14 +114,20 @@ internal sealed class ReceiptFormatter
                 b.Line(l);
             }
 
-            b.Line(Pair($"  {Qty(line.Quantity)} x {Money(line.Price)}", Money(line.Total)));
+            string unit = string.IsNullOrWhiteSpace(line.Unit) ? string.Empty : " " + line.Unit;
+            b.Line(Pair($"  {Qty(line.Quantity)}{unit} x {Money(line.Price)}", Money(line.Total)));
         }
 
         b.Line(new string('=', Width));
         b.Bold(true);
         b.Line(Pair("ИТОГО", Money(r.Total)));
         b.Bold(false);
-        b.Line(Pair(r.PaymentLabel, Money(r.Total)));
+        b.Line(Pair(r.PaymentLabel, Money(r.Received ?? r.Total)));
+        if (r.Received > r.Total)
+        {
+            b.Line(Pair("Сдача", Money(r.Received.Value - r.Total)));
+        }
+
         if (!string.IsNullOrWhiteSpace(r.Rrn))
         {
             b.Line(Pair("RRN", r.Rrn));

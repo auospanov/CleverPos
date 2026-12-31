@@ -23,6 +23,7 @@ public sealed class XpoDataLayerCache
             dictionary.GetDataStoreSchema(
                 typeof(Xpo.WebFinArticle),
                 typeof(Xpo.WebFinWarehouse),
+                typeof(Xpo.WebCfgUnitMeasure),
                 typeof(Xpo.WebFinArticleWarehouse),
                 typeof(Xpo.WebErpCustomer),
                 typeof(Xpo.WebFinDocumentFinanceType),

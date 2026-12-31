@@ -89,6 +89,10 @@
                     Закрыть смену с наличными <strong>@_countedCash.ToString("0.00")</strong>
                     (ожидается @_state.ExpectedCash.ToString("0.00")@(diff == 0 ? "" : diff > 0 ? $", излишек {diff:0.00}" : $", недостача {-diff:0.00}")).
                     Z-отчёт будет отправлен в ОФД, отменить закрытие нельзя.
+                    @if (HeldCount > 0)
+                    {
+                        <div class="text-danger mt-2">Отложенных чеков на этой кассе: <strong>@HeldCount</strong>. Они не проданы и в отчёт не войдут.</div>
+                    }
                     @if (_unsent > 0)
                     {
                         <div class="text-danger mt-2">
@@ -180,6 +184,8 @@
     [Parameter, EditorRequired] public PosTill Till { get; set; } = default!;
 
     [Parameter] public EventCallback OnExit { get; set; }
+
+    [Parameter] public int HeldCount { get; set; }
 
     /// <summary>Raised after the shift opened, closed or its cash changed, so the POS refreshes its state.</summary>
     [Parameter] public EventCallback OnChanged { get; set; }

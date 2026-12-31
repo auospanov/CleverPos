@@ -41,17 +41,20 @@ public sealed record TerminalCancelRequest(string Rrn, decimal Amount, string Cu
 
 public sealed record TerminalCancelResult(bool Ok, string? Message);
 
-public sealed record FiscalLine(string Name, decimal Quantity, decimal Price, decimal Total, decimal VatPercent);
+/// <param name="UnitCode">Unit of measure by the national classifier: 796 = piece, 166 = kg.</param>
+public sealed record FiscalLine(string Name, decimal Quantity, decimal Price, decimal Total, decimal VatPercent, int UnitCode = 796);
 
 /// <param name="PaymentType">"cash" or "card".</param>
 /// <param name="DocumentNumber">Also the OFD idempotency key (ExternalCheckNumber): resending it never registers a second receipt.</param>
+/// <param name="Received">Cash handed over by the buyer when it is more than the total; the rest is the change.</param>
 /// <param name="Basis">For returns: the registered sale receipt (required by cash register protocol 2.0.3+).</param>
 public sealed record FiscalRequest(
     string DocumentNumber,
     string PaymentType,
     decimal Total,
     List<FiscalLine> Lines,
-    FiscalReturnBasis? Basis = null);
+    FiscalReturnBasis? Basis = null,
+    decimal? Received = null);
 
 public sealed record FiscalReturnBasis(DateTime Date, decimal Total, string CheckNumber, string RegistrationNumber, bool Offline);
 
@@ -72,11 +75,13 @@ public sealed record FiscalResult(
 /// <summary>Refund (part of) an earlier card payment — a new operation, unlike a same-day cancel.</summary>
 public sealed record TerminalRefundRequest(decimal Amount, string Currency, string? OriginalRrn, string? Reference);
 
-public sealed record ReceiptLine(string Name, decimal Quantity, decimal Price, decimal Total);
+/// <param name="Unit">Printed after the quantity of weighed goods (кг).</param>
+public sealed record ReceiptLine(string Name, decimal Quantity, decimal Price, decimal Total, string? Unit = null);
 
 /// <summary>Receipt content; the agent lays it out for the printer (width, code page, QR).</summary>
 /// <param name="FiscalNote">Shown when the receipt was not registered with the OFD.</param>
 /// <param name="Cashier">Cashier name printed on the receipt.</param>
+/// <param name="Received">Cash handed over, when there was change.</param>
 /// <param name="IsCopy">Reprint: the receipt is marked «КОПИЯ».</param>
 public sealed record ReceiptDocument(
     string Title,
@@ -93,7 +98,8 @@ public sealed record ReceiptDocument(
     string? FiscalQrUrl,
     string? FiscalNote,
     string? Cashier = null,
-    bool IsCopy = false);
+    bool IsCopy = false,
+    decimal? Received = null);
 
 public sealed record PrintReceiptRequest(string? PrinterName, ReceiptDocument Receipt);
 

@@ -355,6 +355,8 @@ internal sealed class AgentOperations
 
             // Webkassa OperationType: 2 = продажа, 3 = возврат продажи. PaymentType: 0 = наличные, 1 = карта.
             int paymentType = string.Equals(body.PaymentType, "card", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            // Webkassa takes the sum received from the buyer; Change = received - total.
+            decimal received = !isReturn && paymentType == 0 && body.Received > body.Total ? body.Received.Value : body.Total;
             var check = new
             {
                 Token = wk.Token,
@@ -373,10 +375,10 @@ internal sealed class AgentOperations
                     TaxType = l.VatPercent > 0 ? 100 : 0,
                     TaxPercent = l.VatPercent,
                     PositionName = string.IsNullOrWhiteSpace(l.Name) ? "Товар" : l.Name,
-                    UnitCode = 796
+                    UnitCode = l.UnitCode > 0 ? l.UnitCode : 796
                 }).ToArray(),
-                Payments = new[] { new { Sum = body.Total, PaymentType = paymentType } },
-                Change = 0m,
+                Payments = new[] { new { Sum = received, PaymentType = paymentType } },
+                Change = received - body.Total,
                 // 0 = positions and total to 2 decimals (2 would round every position to whole tenge).
                 RoundType = 0,
                 ReturnBasisDetails = isReturn && body.Basis is FiscalReturnBasis basis

@@ -7,6 +7,10 @@ namespace MarketPos.BackOffice.Services.App;
 public interface ISaleAppService
 {
     IReadOnlyList<PosArticleItem> SearchArticles(string? query, int take = 80);
+
+    /// <summary>Current name, price and unit of the given articles; those no longer on sale are left out.</summary>
+    IReadOnlyList<PosArticleItem> GetArticles(IReadOnlyCollection<Guid> oids);
+
     IReadOnlyList<WarehouseListItem> ListWarehouses();
     IReadOnlyList<PaymentMethodItem> ListPaymentMethods();
 
@@ -20,7 +24,6 @@ public interface ISaleAppService
 public sealed class SaleAppService : ISaleAppService
 {
     private const int MaxSaveAttempts = 3;
-    private const decimal MaxLineQuantity = 100_000m;
 
     private readonly ScopedXpoSession _xpo;
     private readonly BusinessClock _clock;
@@ -45,11 +48,24 @@ public sealed class SaleAppService : ISaleAppService
                 (a.BarCode != null && a.BarCode.Contains(term)));
         }
 
-        return q.OrderBy(a => a.Designation)
-            .Take(take)
-            .Select(a => new PosArticleItem(a.Oid, a.Code, a.Designation, a.BarCode ?? string.Empty, a.Price1))
-            .ToList();
+        return ToItems(q.OrderBy(a => a.Designation).Take(take));
     }
+
+    public IReadOnlyList<PosArticleItem> GetArticles(IReadOnlyCollection<Guid> oids) =>
+        oids.Count == 0
+            ? Array.Empty<PosArticleItem>()
+            : ToItems(_xpo.Session.Query<WebFinArticle>().Where(a => !a.Disabled && oids.Contains(a.Oid)));
+
+    private static List<PosArticleItem> ToItems(IQueryable<WebFinArticle> q) =>
+        q.Select(a => new { a.Oid, a.Code, a.Designation, a.BarCode, a.Price1, Unit = a.UnitMeasure!.Acronym, a.UseWeighingBalance })
+            .ToList()
+            .Select(a =>
+            {
+                PosUnit unit = PosUnit.From(a.Unit);
+                return new PosArticleItem(a.Oid, a.Code, a.Designation, a.BarCode ?? string.Empty, a.Price1,
+                    unit.Label, unit.Measured || a.UseWeighingBalance);
+            })
+            .ToList();
 
     public IReadOnlyList<WarehouseListItem> ListWarehouses()
     {
@@ -94,15 +110,15 @@ public sealed class SaleAppService : ISaleAppService
                 continue;
             }
 
-            if (qty > MaxLineQuantity)
-            {
-                return SaleQuote.Fail($"Quantity too large for {group.Key}.");
-            }
-
             WebFinArticle? article = uow.GetObjectByKey<WebFinArticle>(group.Key);
             if (article == null || article.Disabled)
             {
                 return SaleQuote.Fail($"Article {group.Key} not found.");
+            }
+
+            if (PosNumbers.CheckQuantity(qty) is string problem)
+            {
+                return SaleQuote.Fail($"«{article.Designation}»: {problem}");
             }
 
             // Price always comes from the database, never from the browser.
@@ -113,6 +129,11 @@ public sealed class SaleAppService : ISaleAppService
             }
 
             decimal lineTotal = Math.Round(price * qty, 2, MidpointRounding.AwayFromZero);
+            if (lineTotal == 0 && price > 0)
+            {
+                return SaleQuote.Fail($"«{article.Designation}»: количество {qty:0.###} слишком мало, сумма получается 0.");
+            }
+
             lines.Add(new SaleQuoteLine(article.Oid, article.Code, article.Designation, qty, price, lineTotal));
         }
 
@@ -143,6 +164,11 @@ public sealed class SaleAppService : ISaleAppService
         if (!quote.Ok || quote.Lines.Count == 0)
         {
             return SaleResult.Fail("Invalid quote.");
+        }
+
+        if (quote.Received is decimal received && (quote.IsCard || received < quote.Total))
+        {
+            return SaleResult.Fail("Полученная сумма не подходит к этой оплате.");
         }
 
         for (int attempt = 1; ; attempt++)
@@ -207,6 +233,8 @@ public sealed class SaleAppService : ISaleAppService
             TotalTax = 0m,
             TotalGross = quote.Total,
             TotalFinal = quote.Total,
+            TotalDelivery = quote.Received ?? quote.Total,
+            TotalChange = quote.Change,
             Payed = true,
             PayedDate = now,
             CreatedBy = cashier,
@@ -235,6 +263,7 @@ public sealed class SaleAppService : ISaleAppService
                 Code = article.Code,
                 Designation = article.Designation,
                 Quantity = line.Quantity,
+                UnitMeasure = article.UnitMeasure?.Acronym,
                 Price = line.Price,
                 Vat = 0m,
                 TotalNet = line.Total,
@@ -304,7 +333,15 @@ public sealed class SaleAppService : ISaleAppService
     }
 }
 
-public sealed record PosArticleItem(Guid Oid, string Code, string Designation, string BarCode, decimal Price1);
+/// <param name="Measured">Sold by weight or measure: ask for the quantity.</param>
+public sealed record PosArticleItem(
+    Guid Oid,
+    string Code,
+    string Designation,
+    string BarCode,
+    decimal Price1,
+    string Unit,
+    bool Measured);
 
 public sealed record PaymentMethodItem(Guid Oid, string Token, string Designation);
 
@@ -331,9 +368,24 @@ public sealed record SaleQuote(
     string WarehouseName,
     string PaymentToken,
     IReadOnlyList<SaleQuoteLine> Lines,
-    decimal Total)
+    decimal Total,
+    decimal? Received = null)
 {
     public bool IsCard => PaymentTokens.IsCard(PaymentToken);
+
+    public decimal Change => Received is decimal r ? r - Total : 0m;
+
+    /// <summary>Cash handed over by the buyer; null = exactly the total.</summary>
+    public SaleQuote WithReceived(decimal? received) =>
+        !Ok || received == null ? this
+        : CheckReceived(Total, received.Value) is string problem ? Fail(problem)
+        : this with { Received = received };
+
+    /// <summary>Returns the problem, or null.</summary>
+    public static string? CheckReceived(decimal total, decimal received) =>
+        received < total ? $"Получено меньше суммы чека: не хватает {total - received:0.00}."
+        : received - total > PosNumbers.MaxChange ? "Слишком большая сумма — проверьте, что введено."
+        : null;
 
     public static SaleQuote Fail(string message) =>
         new(false, message, Guid.Empty, string.Empty, string.Empty, string.Empty, Array.Empty<SaleQuoteLine>(), 0m);

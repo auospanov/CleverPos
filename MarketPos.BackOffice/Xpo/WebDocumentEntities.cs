@@ -121,6 +121,23 @@ public class WebFinDocumentFinanceMaster : XPCustomObject
         set => SetPropertyValue(nameof(TotalFinal), ref _totalFinal, value);
     }
 
+    private decimal _totalDelivery;
+
+    /// <summary>Sum received from the buyer.</summary>
+    public decimal TotalDelivery
+    {
+        get => _totalDelivery;
+        set => SetPropertyValue(nameof(TotalDelivery), ref _totalDelivery, value);
+    }
+
+    private decimal _totalChange;
+
+    public decimal TotalChange
+    {
+        get => _totalChange;
+        set => SetPropertyValue(nameof(TotalChange), ref _totalChange, value);
+    }
+
     private bool _payed;
     public bool Payed
     {
@@ -328,6 +345,16 @@ public class WebFinDocumentFinanceDetail : XPCustomObject
     {
         get => _quantity;
         set => SetPropertyValue(nameof(Quantity), ref _quantity, value);
+    }
+
+    private string? _unitMeasure;
+
+    /// <summary>Acronym of the unit at the time of the sale.</summary>
+    [Size(35)]
+    public string? UnitMeasure
+    {
+        get => _unitMeasure;
+        set => SetPropertyValue(nameof(UnitMeasure), ref _unitMeasure, value);
     }
 
     private decimal _price;

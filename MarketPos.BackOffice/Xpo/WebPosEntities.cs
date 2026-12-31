@@ -58,12 +58,88 @@ public class WebFinArticle : XPCustomObject
         set => SetPropertyValue(nameof(Price1), ref _price1, value);
     }
 
+    private WebCfgUnitMeasure? _unitMeasure;
+
+    [Persistent("UnitMeasure")]
+    public WebCfgUnitMeasure? UnitMeasure
+    {
+        get => _unitMeasure;
+        set => SetPropertyValue(nameof(UnitMeasure), ref _unitMeasure, value);
+    }
+
+    private bool _useWeighingBalance;
+
+    public bool UseWeighingBalance
+    {
+        get => _useWeighingBalance;
+        set => SetPropertyValue(nameof(UseWeighingBalance), ref _useWeighingBalance, value);
+    }
+
     private decimal _accounting;
 
     public decimal Accounting
     {
         get => _accounting;
         set => SetPropertyValue(nameof(Accounting), ref _accounting, value);
+    }
+
+    private bool _disabled;
+
+    public bool Disabled
+    {
+        get => _disabled;
+        set => SetPropertyValue(nameof(Disabled), ref _disabled, value);
+    }
+}
+
+[Persistent("cfg_configurationunitmeasure")]
+[DeferredDeletion(false)]
+public class WebCfgUnitMeasure : XPCustomObject
+{
+    public WebCfgUnitMeasure(Session session) : base(session)
+    {
+    }
+
+    private Guid _oid;
+
+    [Key(true)]
+    [Persistent("Oid")]
+    public Guid Oid
+    {
+        get => _oid;
+        set => SetPropertyValue(nameof(Oid), ref _oid, value);
+    }
+
+    private uint _ord;
+
+    public uint Ord
+    {
+        get => _ord;
+        set => SetPropertyValue(nameof(Ord), ref _ord, value);
+    }
+
+    private uint _code;
+
+    public uint Code
+    {
+        get => _code;
+        set => SetPropertyValue(nameof(Code), ref _code, value);
+    }
+
+    private string _designation = string.Empty;
+
+    public string Designation
+    {
+        get => _designation;
+        set => SetPropertyValue(nameof(Designation), ref _designation, value);
+    }
+
+    private string? _acronym;
+
+    public string? Acronym
+    {
+        get => _acronym;
+        set => SetPropertyValue(nameof(Acronym), ref _acronym, value);
     }
 
     private bool _disabled;

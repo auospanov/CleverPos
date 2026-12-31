@@ -152,6 +152,31 @@ h1:focus {
     gap: .5rem;
     margin-bottom: .75rem;
 }
+.pos-entry {
+    border: 1px solid #0d6efd;
+    border-radius: 8px;
+    background: #f3f8ff;
+    padding: .75rem;
+    margin-bottom: .75rem;
+}
+.pos-qty {
+    border: none;
+    border-bottom: 1px dashed #0d6efd;
+    background: none;
+    color: #0d6efd;
+    padding: 0 .15rem;
+}
+.pos-change {
+    font-size: 1.6rem;
+    font-weight: 700;
+    color: #1a7f37;
+    margin-bottom: .5rem;
+}
+.pos-held {
+    flex: none;
+    max-height: 30vh;
+    margin-top: .5rem;
+}
 .pos-agent.ok { color: #1a7f37; }
 .pos-agent.bad { color: #cf222e; }
 @media (max-width: 900px) {

@@ -21,6 +21,7 @@ public sealed class DemoSeedAppService : IDemoSeedAppService
     private static readonly Guid Article1Oid = Guid.Parse("aaaaaaaa-0005-0001-0001-000000000001");
     private static readonly Guid Article2Oid = Guid.Parse("aaaaaaaa-0005-0001-0001-000000000002");
     private static readonly Guid Article3Oid = Guid.Parse("aaaaaaaa-0005-0001-0001-000000000003");
+    private static readonly Guid Article4Oid = Guid.Parse("aaaaaaaa-0005-0001-0001-000000000004");
 
     private readonly ScopedXpoSession _xpo;
 
@@ -108,6 +109,7 @@ public sealed class DemoSeedAppService : IDemoSeedAppService
             created += EnsureArticle(session, Article1Oid, "1001", "Кофе американо", "4600001001", 700m, wh);
             created += EnsureArticle(session, Article2Oid, "1002", "Чай чёрный", "4600001002", 450m, wh);
             created += EnsureArticle(session, Article3Oid, "1003", "Вода 0.5л", "4600001003", 250m, wh);
+            created += EnsureArticle(session, Article4Oid, "1004", "Сыр весовой", "4600001004", 4200m, wh, EnsureKilogram(session));
             bool demoCashier = EnsureDemoCashier(session);
             created += demoCashier ? 1 : 0;
 
@@ -186,6 +188,27 @@ public sealed class DemoSeedAppService : IDemoSeedAppService
         return true;
     }
 
+    /// <summary>LogicPOS ships with the unit «Kg»; Code, Designation and Acronym are unique there.</summary>
+    private static WebCfgUnitMeasure EnsureKilogram(Session session)
+    {
+        List<WebCfgUnitMeasure> units = session.Query<WebCfgUnitMeasure>().ToList();
+        WebCfgUnitMeasure? kg = units.FirstOrDefault(u => PosUnit.From(u.Acronym).Label == "кг");
+        if (kg == null)
+        {
+            uint code = units.Select(u => u.Code).DefaultIfEmpty(0u).Max() + 10;
+            kg = new WebCfgUnitMeasure(session)
+            {
+                Oid = Guid.NewGuid(),
+                Ord = code,
+                Code = code,
+                Designation = "Килограмм",
+                Acronym = "Kg"
+            };
+        }
+
+        return kg;
+    }
+
     private static int EnsureArticle(
         Session session,
         Guid oid,
@@ -193,7 +216,8 @@ public sealed class DemoSeedAppService : IDemoSeedAppService
         string name,
         string barcode,
         decimal price,
-        WebFinWarehouse warehouse)
+        WebFinWarehouse warehouse,
+        WebCfgUnitMeasure? unit = null)
     {
         WebFinArticle? article = session.GetObjectByKey<WebFinArticle>(oid)
             ?? session.Query<WebFinArticle>().FirstOrDefault(a => a.Code == code);
@@ -207,6 +231,7 @@ public sealed class DemoSeedAppService : IDemoSeedAppService
                 Designation = name,
                 BarCode = barcode,
                 Price1 = price,
+                UnitMeasure = unit,
                 Accounting = 100m,
                 Disabled = false
             };
