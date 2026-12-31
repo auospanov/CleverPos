@@ -2,99 +2,60 @@ using MarketPos.BackOffice.Services.Agents;
 
 namespace MarketPos.BackOffice.Services.App;
 
-/// <summary>Builds what the agent prints and sends to the OFD for sales and returns.</summary>
+/// <summary>What the POS does with a saved sale or return: OFD first, then print with the fiscal number.</summary>
 public static class PosReceipts
 {
-    public static ReceiptDocument ForSale(string company, SaleQuote quote, SaleResult result, string? rrn, FiscalResult? fiscal, string? cashier = null) => new(
-        company,
-        quote.WarehouseName,
-        result.DocumentNumber ?? string.Empty,
-        result.Date,
-        false,
-        null,
-        quote.Lines.Select(l => new ReceiptLine(l.Designation, l.Quantity, l.Price, l.Total)).ToList(),
-        quote.Total,
-        quote.IsCard ? "Карта" : "Наличные",
-        rrn,
-        FiscalNumber(fiscal),
-        FiscalNumber(fiscal) != null ? fiscal!.QrUrl : null,
-        FiscalNote(fiscal),
-        cashier);
-
-    public static ReceiptDocument ForReturn(string company, ReturnQuote quote, ReturnResult result, string? rrn, FiscalResult? fiscal, string? cashier = null) => new(
-        company,
-        null,
-        result.DocumentNumber ?? string.Empty,
-        result.Date,
-        true,
-        quote.Sale?.DocumentNumber,
-        quote.Lines.Select(l => new ReceiptLine(l.Designation, l.Quantity, l.UnitPrice, l.Total)).ToList(),
-        quote.Total,
-        quote.Sale?.IsCard == true ? "Возврат на карту" : "Возврат наличными",
-        rrn,
-        FiscalNumber(fiscal),
-        FiscalNumber(fiscal) != null ? fiscal!.QrUrl : null,
-        FiscalNote(fiscal),
-        cashier);
-
-    public static FiscalRequest FiscalForSale(SaleQuote quote, SaleResult result) => new(
-        result.DocumentNumber ?? string.Empty,
-        quote.IsCard ? "card" : "cash",
-        quote.Total,
-        quote.Lines.Select(l => new FiscalLine(l.Designation, l.Quantity, l.Price, l.Total, 0m)).ToList());
-
-    public static FiscalRequest FiscalForReturn(ReturnQuote quote, ReturnResult result) => new(
-        result.DocumentNumber ?? string.Empty,
-        quote.Sale?.IsCard == true ? "card" : "cash",
-        quote.Total,
-        quote.Lines.Select(l => new FiscalLine(l.Designation, l.Quantity, l.UnitPrice, l.Total, 0m)).ToList());
-
-    /// <summary>
-    /// After the document is saved: register with the OFD, keep its number on the document,
-    /// then print (the receipt carries the fiscal number and QR). Returns warnings for the cashier.
-    /// </summary>
+    /// <summary>The document is already saved, so every failure here is only a warning for the cashier.</summary>
     public static async Task<(FiscalResult Fiscal, List<string> Warnings)> FiscalizeAndPrintAsync(
+        IFiscalReceiptService fiscal,
         LocalAgentClient agent,
-        FiscalRequest fiscalRequest,
-        bool isReturn,
-        Func<FiscalResult, ReceiptDocument> buildReceipt,
-        Action<string> appendNote,
+        Guid documentOid,
+        string company,
         CancellationToken ct)
     {
         List<string> warnings = new();
-        FiscalResult fiscal = isReturn
-            ? await agent.FiscalReturnAsync(fiscalRequest, ct)
-            : await agent.FiscalSaleAsync(fiscalRequest, ct);
-        if (FiscalNumber(fiscal) is string number)
+        FiscalResult result = await fiscal.SendAsync(documentOid, ct);
+        if (result.Skipped)
         {
-            appendNote($"ОФД {number}");
+            warnings.Add($"Чек НЕ фискализирован: {result.Message}");
         }
-        else
+        else if (!result.Ok)
         {
-            warnings.Add($"Чек НЕ фискализирован: {fiscal.Message}");
+            warnings.Add($"Чек пока НЕ в ОФД: {result.Message} Отправка повторится автоматически.");
         }
 
-        if (agent.IsOnline)
+        if (await PrintAsync(fiscal, agent, documentOid, company, copy: false, ct) is string problem)
         {
-            PrintResult print = await agent.PrintReceiptAsync(buildReceipt(fiscal), ct);
-            if (!print.Ok)
-            {
-                warnings.Add("Печать: " + print.Message);
-            }
-        }
-        else
-        {
-            warnings.Add("Чек не напечатан: агент не подключён.");
+            warnings.Add(problem);
         }
 
-        return (fiscal, warnings);
+        return (result, warnings);
     }
 
-    public static string? FiscalNumberOf(FiscalResult? f) => FiscalNumber(f);
+    /// <summary>Returns the problem, or null when printed.</summary>
+    public static async Task<string?> PrintAsync(
+        IFiscalReceiptService fiscal,
+        LocalAgentClient agent,
+        Guid documentOid,
+        string company,
+        bool copy,
+        CancellationToken ct)
+    {
+        if (!agent.IsOnline)
+        {
+            return "Чек не напечатан: агент не подключён.";
+        }
 
-    private static string? FiscalNumber(FiscalResult? f) =>
+        ReceiptDocument? receipt = fiscal.BuildReceipt(documentOid, company, copy);
+        if (receipt == null)
+        {
+            return "Документ не найден.";
+        }
+
+        PrintResult print = await agent.PrintReceiptAsync(receipt, ct);
+        return print.Ok ? null : "Печать: " + print.Message;
+    }
+
+    public static string? FiscalNumberOf(FiscalResult? f) =>
         f is { Ok: true, Skipped: false } && !string.IsNullOrWhiteSpace(f.FiscalNumber) ? f.FiscalNumber : null;
-
-    private static string? FiscalNote(FiscalResult? f) =>
-        FiscalNumber(f) != null ? null : "Чек не фискализирован";
 }

@@ -84,6 +84,22 @@ Five wrong PINs lock that user for 5 minutes.
 - Dev tools «Demo: войти + товары» creates «Демо кассир» with PIN `1111` and all POS rights, only if the database
   has no user with a PIN.
 
+## OFD queue and receipt copies (POS → «Чеки»)
+
+Every web sale and return carries its OFD status as the last `ОФД …` segment of `fin_documentfinancemaster.Notes`
+(the web never alters the LogicPOS schema). It is written in the same transaction as the document:
+«ожидает» → number, registration number, time and QR link; «удержан» = card return whose refund is not confirmed.
+
+- Not sent (no agent, no answer, OFD error) → the receipt stays in the queue. `FiscalRetryWorker` resends every minute
+  and when an agent connects; after a failed attempt the pause grows from 1 minute to about an hour.
+- No second receipt: the document number is Webkassa's `ExternalCheckNumber`, a repeat returns the first receipt.
+  For the same reason a resend uses only the agent of the first attempt. A new agent token is a new device, so
+  receipts already tried through the old one stay waiting for it.
+- A return is sent after its sale, with the sale's receipt as `ReturnBasisDetails`.
+- «Не в ОФД: N» in the POS header; closing a shift first resends that till's receipts and warns about the rest.
+- Not queued: cash in / out and the Z report itself; documents made before the queue have no status and are not sent.
+- After a restart the server resends a company's receipts once its POS has been opened (it has no connection before).
+
 ## Deploy
 
 ```bash

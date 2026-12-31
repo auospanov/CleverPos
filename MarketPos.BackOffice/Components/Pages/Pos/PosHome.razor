@@ -11,9 +11,10 @@
 @inject CompanyConnectionResolver Resolver
 @inject OwnerSession Owner
 @inject ISaleAppService SaleService
-@inject IReturnAppService Returns
 @inject IShiftAppService Shifts
 @inject CashierSession Cashier
+@inject IFiscalReceiptService Fiscal
+@inject FiscalQueueMonitor FiscalQueue
 @inject IDemoSeedAppService DemoSeed
 @inject LocalAgentClient Agent
 @inject AgentRegistry Registry
@@ -84,6 +85,10 @@ else if (_returnMode && _till != null)
 {
     <PosReturnPanel OnExit="ExitReturnPanel" TillOid="_till.Oid" ShiftOpen="ShiftReady" />
 }
+else if (_receiptsMode)
+{
+    <PosReceiptsPanel OnExit="() => _receiptsMode = false" />
+}
 else
 {
     <div class="pos-grid">
@@ -113,6 +118,10 @@ else
                 <span class="pos-agent @(Agent.IsOnline ? "ok" : "bad")" title="@(Agent.Current?.Hello?.Machine)">
                     @(Agent.IsOnline ? $"Агент: {Agent.Current!.DeviceName}" : "Агент off")
                 </span>
+                @if (_unsent > 0)
+                {
+                    <button class="btn btn-sm btn-danger" @onclick="() => _receiptsMode = true" disabled="@_busy">Не в ОФД: @_unsent</button>
+                }
                 <span class="pos-agent ok" title="@Cashier.Current?.Profile">@Cashier.Current?.Name</span>
                 <button class="btn btn-sm btn-outline-secondary" @onclick="Lock" disabled="@_busy" title="Заблокировать кассу">Блок</button>
             </header>
@@ -173,6 +182,7 @@ else
                 <button class="btn btn-primary btn-lg" disabled="@(_busy || _approval != null || _cart.Count == 0 || !Agent.IsOnline || !ShiftReady)" @onclick="PayCardAsync">Карта</button>
             </div>
             <button class="btn btn-outline-danger mt-2" @onclick="() => _returnMode = true" disabled="@_busy">Возврат</button>
+            <button class="btn btn-outline-secondary mt-2" @onclick="() => _receiptsMode = true" disabled="@_busy">Чеки</button>
             <button class="btn btn-link" @onclick="ClearCompany" disabled="@_busy">Сменить компанию</button>
             <a class="btn btn-link" href="/office">Офис</a>
         </aside>
@@ -187,6 +197,8 @@ else
     private bool _busy;
     private bool _returnMode;
     private bool _shiftMode;
+    private bool _receiptsMode;
+    private int _unsent;
     private PosTill? _till;
     private ShiftState? _shift;
     private string _query = string.Empty;
@@ -220,6 +232,7 @@ else
     protected override async Task OnInitializedAsync()
     {
         Registry.Changed += OnAgentsChanged;
+        FiscalQueue.Changed += OnFiscalQueueChanged;
         StartLockTimer();
         await Owner.InitializeAsync();
         if (Tenant.IsSelected)
@@ -235,7 +248,32 @@ else
     public void Dispose()
     {
         Registry.Changed -= OnAgentsChanged;
+        FiscalQueue.Changed -= OnFiscalQueueChanged;
         _lockTimer?.Dispose();
+    }
+
+    private void OnFiscalQueueChanged(Guid licenseId)
+    {
+        if (licenseId == Tenant.LicenseId)
+        {
+            _ = InvokeAsync(() =>
+            {
+                RefreshUnsent();
+                StateHasChanged();
+            });
+        }
+    }
+
+    private void RefreshUnsent()
+    {
+        try
+        {
+            _unsent = Tenant.IsSelected ? Fiscal.CountPending() : 0;
+        }
+        catch (Exception)
+        {
+            // Only a counter: the sale screen must keep working.
+        }
     }
 
     private void OnAgentsChanged(Guid licenseId)
@@ -311,6 +349,9 @@ else
 
     private void LoadSaleContext()
     {
+        // From here the background worker can resend this company's receipts.
+        FiscalQueue.Remember(Tenant);
+        RefreshUnsent();
         ResolveTill(force: true);
         _warehouses = SaleService.ListWarehouses().ToList();
         WarehouseListItem? def = _warehouses.FirstOrDefault(w => w.IsDefault) ?? _warehouses.FirstOrDefault();
@@ -508,6 +549,7 @@ else
         _approval = null;
         _shiftMode = false;
         _returnMode = false;
+        _receiptsMode = false;
         Cashier.SignOut();
     }
 
@@ -622,11 +664,10 @@ else
 
             // 4. OFD, then print with the fiscal number. The sale is already recorded; failures here are warnings.
             (FiscalResult fiscal, List<string> notes) = await PosReceipts.FiscalizeAndPrintAsync(
+                Fiscal,
                 Agent,
-                PosReceipts.FiscalForSale(quote, result),
-                isReturn: false,
-                f => PosReceipts.ForSale(Tenant.CompanyName ?? "MarketPos", quote, result, rrn, f, Cashier.Current?.Name),
-                note => Returns.AppendNote(result.DocumentOid!.Value, note),
+                result.DocumentOid!.Value,
+                Tenant.CompanyName ?? "MarketPos",
                 CancellationToken.None);
 
             _status = $"{result.Message} {result.DocumentNumber}" +
@@ -668,6 +709,8 @@ else
         _approval = null;
         _returnMode = false;
         _shiftMode = false;
+        _receiptsMode = false;
+        _unsent = 0;
         _till = null;
         _shift = null;
         Tenant.Clear();

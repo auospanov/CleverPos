@@ -1,4 +1,5 @@
 using MarketPos.BackOffice.Services.Agents;
+using MarketPos.BackOffice.Services.App;
 using Microsoft.AspNetCore.SignalR;
 
 namespace MarketPos.BackOffice.Services;
@@ -7,12 +8,15 @@ namespace MarketPos.BackOffice.Services;
 /// Calls the LocalAgent of the selected company over SignalR (agent keeps an outbound
 /// connection to <see cref="AgentHub"/>). Circuit-scoped: remembers which till is selected.
 /// </summary>
-public sealed class LocalAgentClient
+public sealed class LocalAgentClient : IFiscalAgent
 {
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
 
     // Customer has to tap / insert the card — give the terminal time.
     private static readonly TimeSpan ChargeTimeout = TimeSpan.FromSeconds(120);
+
+    // The agent logs in to the OFD service and then registers the receipt.
+    private static readonly TimeSpan FiscalTimeout = TimeSpan.FromSeconds(45);
 
     private readonly ICompanyTenantContext _tenant;
     private readonly AgentRegistry _registry;
@@ -134,21 +138,24 @@ public sealed class LocalAgentClient
             .ConfigureAwait(false)
         ?? new TerminalCancelResult(false, OfflineMessage);
 
-    public async Task<FiscalResult> FiscalSaleAsync(FiscalRequest request, CancellationToken ct) =>
-        await CallAsync<FiscalResult>(AgentMethods.FiscalSale, request, DefaultTimeout, ct).ConfigureAwait(false)
-        ?? new FiscalResult(false, false, OfflineMessage, null, null);
-
-    public async Task<FiscalResult> FiscalReturnAsync(FiscalRequest request, CancellationToken ct) =>
-        await CallAsync<FiscalResult>(AgentMethods.FiscalReturn, request, DefaultTimeout, ct).ConfigureAwait(false)
-        ?? new FiscalResult(false, false, OfflineMessage, null, null);
+    /// <summary>Through a given till, not the selected one. Use <see cref="IFiscalReceiptService"/>, which keeps the queue.</summary>
+    public Task<FiscalResult?> SendFiscalAsync(Guid deviceId, FiscalRequest request, bool isReturn, CancellationToken ct) =>
+        CallAsync<FiscalResult>(
+            isReturn ? AgentMethods.FiscalReturn : AgentMethods.FiscalSale,
+            request,
+            FiscalTimeout,
+            ct,
+            _tenant.LicenseId is Guid lic ? _registry.Find(lic, deviceId) : null);
 
     private const string OfflineMessage = "LocalAgent не подключён";
 
     /// <summary>Returns null when no agent is online or the call failed (logged).</summary>
-    private async Task<T?> CallAsync<T>(string method, object? arg, TimeSpan timeout, CancellationToken ct)
+    private Task<T?> CallAsync<T>(string method, object? arg, TimeSpan timeout, CancellationToken ct)
+        where T : class => CallAsync<T>(method, arg, timeout, ct, Current);
+
+    private async Task<T?> CallAsync<T>(string method, object? arg, TimeSpan timeout, CancellationToken ct, AgentConnectionInfo? agent)
         where T : class
     {
-        AgentConnectionInfo? agent = Current;
         if (agent == null)
         {
             return null;

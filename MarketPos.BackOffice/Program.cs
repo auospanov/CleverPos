@@ -102,6 +102,10 @@ builder.Services.AddHttpClient("license-api", (sp, client) =>
 builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<AgentTokenService>();
 builder.Services.AddScoped<LocalAgentClient>();
+builder.Services.AddScoped<IFiscalAgent>(sp => sp.GetRequiredService<LocalAgentClient>());
+builder.Services.AddScoped<IFiscalReceiptService, FiscalReceiptService>();
+builder.Services.AddSingleton<FiscalQueueMonitor>();
+builder.Services.AddHostedService<FiscalRetryWorker>();
 builder.Services.AddScoped<OwnerSession>();
 builder.Services.AddScoped<CashierSession>();
 builder.Services.AddSingleton<OwnerTokenValidator>();

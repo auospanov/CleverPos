@@ -5,6 +5,7 @@
 @inject IReturnAppService Returns
 @inject LocalAgentClient Agent
 @inject CashierSession Cashier
+@inject IFiscalReceiptService Fiscal
 
 <div class="pos-return">
     <header class="pos-top">
@@ -280,7 +281,6 @@
                 return;
             }
 
-            string? refundRrn = null;
             if (quote.Sale!.IsCard)
             {
                 TerminalChargeResult refund = await Agent.RefundTerminalAsync(
@@ -294,7 +294,6 @@
                     return;
                 }
 
-                refundRrn = refund.Rrn;
                 Returns.AppendNote(result.ReturnOid!.Value, $"RRN {refund.Rrn}");
                 if (refund.Simulated)
                 {
@@ -303,11 +302,10 @@
             }
 
             (FiscalResult fiscal, List<string> notes) = await PosReceipts.FiscalizeAndPrintAsync(
+                Fiscal,
                 Agent,
-                PosReceipts.FiscalForReturn(quote, result),
-                isReturn: true,
-                f => PosReceipts.ForReturn(Tenant.CompanyName ?? "MarketPos", quote, result, refundRrn, f, Cashier.Current?.Name),
-                note => Returns.AppendNote(result.ReturnOid!.Value, note),
+                result.ReturnOid!.Value,
+                Tenant.CompanyName ?? "MarketPos",
                 CancellationToken.None);
 
             _status = $"{result.Message} {result.DocumentNumber} на {quote.Total:0.00}" +

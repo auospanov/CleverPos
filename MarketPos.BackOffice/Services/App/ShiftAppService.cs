@@ -34,7 +34,7 @@ public sealed class ShiftAppService : IShiftAppService
 {
     private const int MaxSaveAttempts = 3;
     private const string WebHardwarePrefix = "WEB-";
-    private const string BrowserHardwareId = "WEB-BROWSER";
+    internal const string BrowserHardwareId = "WEB-BROWSER";
     private const decimal MaxCashAmount = 100_000_000m;
 
     private readonly ScopedXpoSession _xpo;
@@ -49,7 +49,10 @@ public sealed class ShiftAppService : IShiftAppService
     }
 
     public PosTill EnsureDeviceTill(Guid deviceId, string deviceName) =>
-        EnsureTill(WebHardwarePrefix + deviceId.ToString("N")[..24], $"Веб-касса {deviceName}".Trim());
+        EnsureTill(DeviceHardwareId(deviceId), $"Веб-касса {deviceName}".Trim());
+
+    /// <summary>HardwareId of the till that belongs to an agent (the column holds 30 characters).</summary>
+    internal static string DeviceHardwareId(Guid deviceId) => WebHardwarePrefix + deviceId.ToString("N")[..24];
 
     public PosTill EnsureBrowserTill() => EnsureTill(BrowserHardwareId, "Веб-касса (браузер)");
 

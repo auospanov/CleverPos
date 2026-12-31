@@ -84,6 +84,11 @@ internal sealed class ReceiptFormatter
         b.Line();
         b.Bold(true);
         b.Line(r.IsReturn ? "ВОЗВРАТ ПРОДАЖИ" : "ПРОДАЖА");
+        if (r.IsCopy)
+        {
+            b.Line("*** КОПИЯ ***");
+        }
+
         b.Bold(false);
         b.Align(0);
 

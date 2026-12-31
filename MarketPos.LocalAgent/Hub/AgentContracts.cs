@@ -44,10 +44,30 @@ public sealed record TerminalCancelResult(bool Ok, string? Message);
 public sealed record FiscalLine(string Name, decimal Quantity, decimal Price, decimal Total, decimal VatPercent);
 
 /// <param name="PaymentType">"cash" or "card".</param>
-public sealed record FiscalRequest(string DocumentNumber, string PaymentType, decimal Total, List<FiscalLine> Lines);
+/// <param name="DocumentNumber">Also the OFD idempotency key (ExternalCheckNumber): resending it never registers a second receipt.</param>
+/// <param name="Basis">For returns: the registered sale receipt (required by cash register protocol 2.0.3+).</param>
+public sealed record FiscalRequest(
+    string DocumentNumber,
+    string PaymentType,
+    decimal Total,
+    List<FiscalLine> Lines,
+    FiscalReturnBasis? Basis = null);
+
+public sealed record FiscalReturnBasis(DateTime Date, decimal Total, string CheckNumber, string RegistrationNumber, bool Offline);
 
 /// <param name="Skipped">Fiscalization is disabled on the agent — no receipt was registered.</param>
-public sealed record FiscalResult(bool Ok, bool Skipped, string? Message, string? FiscalNumber, string? QrUrl);
+/// <param name="RegistrationNumber">Cash register number at the tax office; needed later to return this receipt.</param>
+/// <param name="CheckDate">Registration time reported by the OFD (local).</param>
+/// <param name="Offline">The OFD service issued the receipt in autonomous mode.</param>
+public sealed record FiscalResult(
+    bool Ok,
+    bool Skipped,
+    string? Message,
+    string? FiscalNumber,
+    string? QrUrl,
+    string? RegistrationNumber = null,
+    DateTime? CheckDate = null,
+    bool Offline = false);
 
 /// <summary>Refund (part of) an earlier card payment — a new operation, unlike a same-day cancel.</summary>
 public sealed record TerminalRefundRequest(decimal Amount, string Currency, string? OriginalRrn, string? Reference);
@@ -57,6 +77,7 @@ public sealed record ReceiptLine(string Name, decimal Quantity, decimal Price, d
 /// <summary>Receipt content; the agent lays it out for the printer (width, code page, QR).</summary>
 /// <param name="FiscalNote">Shown when the receipt was not registered with the OFD.</param>
 /// <param name="Cashier">Cashier name printed on the receipt.</param>
+/// <param name="IsCopy">Reprint: the receipt is marked «КОПИЯ».</param>
 public sealed record ReceiptDocument(
     string Title,
     string? Subtitle,
@@ -71,7 +92,8 @@ public sealed record ReceiptDocument(
     string? FiscalNumber,
     string? FiscalQrUrl,
     string? FiscalNote,
-    string? Cashier = null);
+    string? Cashier = null,
+    bool IsCopy = false);
 
 public sealed record PrintReceiptRequest(string? PrinterName, ReceiptDocument Receipt);
 

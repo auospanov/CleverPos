@@ -34,6 +34,19 @@ card terminal and register receipts in Webkassa. No inbound ports are needed in 
 | `FiscalZReport` | Webkassa `ZReport`: closes the OFD shift |
 | `PrintReport` | X / Z report, cash in / out slip (rows laid out by the agent) |
 
+## Webkassa
+
+API v4 (`/api/v4/…`), settings in `LocalAgent:Webkassa`:
+
+| Key | Meaning |
+|-----|---------|
+| `Enabled` | `false`: receipts are reported as not fiscalized |
+| `ApiUrl` | Test host `https://devkkm.webkassa.kz`; the production host comes with the contract |
+| `ApiKey` | Integrator key from Webkassa, sent as `x-api-key`. **Required**: without it every call is refused |
+| `Login`, `Password`, `CashboxUniqueNumber` | Webkassa user and cash register |
+
+Error 14 (receipt number already registered) comes with the original receipt and counts as success.
+
 ## Local diagnostics HTTP (loopback only)
 
 `http://127.0.0.1:5179`: `GET /health`, `GET /printers`, `POST /print/text`, `POST /print/sample?printer=…` (test receipt),

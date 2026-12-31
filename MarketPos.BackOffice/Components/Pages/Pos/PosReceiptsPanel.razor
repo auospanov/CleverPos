@@ -1,0 +1,197 @@
+@implements IDisposable
+@using MarketPos.BackOffice.Services
+@using MarketPos.BackOffice.Services.Agents
+@using MarketPos.BackOffice.Services.App
+@inject ICompanyTenantContext Tenant
+@inject IFiscalReceiptService Fiscal
+@inject FiscalQueueMonitor Queue
+@inject LocalAgentClient Agent
+@inject CashierSession Cashier
+
+@* Recent web receipts: OFD status, manual resend, reprint of a copy. *@
+<div class="pos-return">
+    <header class="pos-top">
+        <strong>Чеки</strong>
+        <input class="form-control form-control-sm" style="max-width:260px" placeholder="Номер чека" @bind="_query" @bind:event="oninput" @onkeydown="OnSearchKey" disabled="@_busy" />
+        <button class="btn btn-sm btn-outline-secondary" @onclick="Search" disabled="@_busy">Найти</button>
+        <label class="form-check-label">
+            <input type="checkbox" class="form-check-input" @bind="_onlyPending" @bind:after="Search" disabled="@_busy" />
+            только не в ОФД
+        </label>
+        <span class="pos-agent @(Agent.IsOnline ? "ok" : "bad")">@(Agent.IsOnline ? $"Агент: {Agent.Current!.DeviceName}" : "Агент off")</span>
+        <button class="btn btn-sm btn-link ms-auto" @onclick="OnExit" disabled="@_busy">← К продаже</button>
+    </header>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_status))
+    {
+        <div class="alert alert-success">@_status</div>
+    }
+    @if (_pending > 0)
+    {
+        <div class="alert alert-warning d-flex flex-wrap gap-2 align-items-center">
+            <span>Не отправлено в ОФД: <strong>@_pending</strong>. Отправка повторяется сама, пока агент кассы подключён.</span>
+            <button class="btn btn-sm btn-warning" @onclick="SendAllAsync" disabled="@(_busy || !Agent.IsOnline)">Отправить сейчас</button>
+        </div>
+    }
+
+    <table class="table table-sm align-middle">
+        <thead><tr><th>Чек</th><th>Дата</th><th>Оплата</th><th class="text-end">Сумма</th><th>ОФД</th><th></th></tr></thead>
+        <tbody>
+        @foreach (FiscalReceiptItem r in _receipts)
+        {
+            <tr @key="r.Oid">
+                <td>
+                    @r.DocumentNumber
+                    <div class="small text-muted">@(r.IsReturn ? "Возврат" : "Продажа")@(r.Annulled ? " · аннулирован" : "") · @r.Till</div>
+                </td>
+                <td>@r.Date.ToString("dd.MM.yyyy HH:mm")</td>
+                <td>@r.Payment</td>
+                <td class="text-end">@((r.IsReturn ? -r.Total : r.Total).ToString("0.00"))</td>
+                <td>@StatusOf(r)</td>
+                <td class="text-end text-nowrap">
+                    @if (!r.Annulled && r.Fiscal.State is FiscalState.Pending or FiscalState.Held or FiscalState.Skipped)
+                    {
+                        <button class="btn btn-sm btn-outline-warning" @onclick="() => SendAsync(r)" disabled="@(_busy || !Agent.IsOnline)">
+                            @(r.Fiscal.State == FiscalState.Held ? "Деньги возвращены — отправить" : "Отправить")
+                        </button>
+                    }
+                    <button class="btn btn-sm btn-outline-primary" @onclick="() => PrintCopyAsync(r)" disabled="@(_busy || !Agent.IsOnline)">Копия</button>
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table>
+    @if (_receipts.Count == 0)
+    {
+        <p class="text-muted">Чеков не найдено.</p>
+    }
+</div>
+
+@code {
+    [Parameter] public EventCallback OnExit { get; set; }
+
+    private List<FiscalReceiptItem> _receipts = new();
+    private string _query = string.Empty;
+    private bool _onlyPending;
+    private int _pending;
+    private bool _busy;
+    private string? _error;
+    private string? _status;
+
+    protected override void OnInitialized()
+    {
+        Queue.Changed += OnQueueChanged;
+        Load();
+    }
+
+    public void Dispose() => Queue.Changed -= OnQueueChanged;
+
+    private void OnQueueChanged(Guid licenseId)
+    {
+        if (licenseId == Tenant.LicenseId)
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (!_busy)
+                {
+                    Load();
+                    StateHasChanged();
+                }
+            });
+        }
+    }
+
+    private void Load()
+    {
+        try
+        {
+            _receipts = Fiscal.ListRecent(_query, _onlyPending).ToList();
+            _pending = Fiscal.CountPending();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void Search()
+    {
+        _error = _status = null;
+        if (Cashier.Touch())
+        {
+            Load();
+        }
+    }
+
+    private void OnSearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            Search();
+        }
+    }
+
+    private Task SendAsync(FiscalReceiptItem r) => RunAsync(async () =>
+    {
+        FiscalResult f = await Fiscal.SendAsync(r.Oid, CancellationToken.None);
+        if (PosReceipts.FiscalNumberOf(f) is string number)
+        {
+            _status = $"{r.DocumentNumber}: зарегистрирован в ОФД, № {number}.";
+        }
+        else
+        {
+            _error = $"{r.DocumentNumber}: {f.Message}";
+        }
+    });
+
+    private Task SendAllAsync() => RunAsync(async () =>
+    {
+        FiscalBatchResult b = await Fiscal.SendPendingAsync(null, force: true, CancellationToken.None);
+        _status = b.Sent > 0 ? $"Отправлено: {b.Sent}." : null;
+        _error = b.Failed > 0 ? $"Не отправлено: {b.Failed}. {b.Error}" : null;
+    });
+
+    private Task PrintCopyAsync(FiscalReceiptItem r) => RunAsync(async () =>
+    {
+        _error = await PosReceipts.PrintAsync(Fiscal, Agent, r.Oid, Tenant.CompanyName ?? "MarketPos", copy: true, CancellationToken.None);
+        _status = _error == null ? $"Копия {r.DocumentNumber} напечатана." : null;
+    });
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (_busy || !Cashier.Touch())
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = _status = null;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            Load();
+        }
+    }
+
+    private static RenderFragment StatusOf(FiscalReceiptItem r) => r.Fiscal.State switch
+    {
+        FiscalState.Done => @<span class="text-success">№ @r.Fiscal.Number@(r.Fiscal.Offline ? " (автономно)" : "")</span>,
+        _ when r.Annulled => @<span class="text-muted">—</span>,
+        FiscalState.Pending => @<span class="text-danger">ждёт отправки <span class="d-block small">@r.Fiscal.Error</span></span>,
+        FiscalState.Held => @<span class="text-danger">возврат на карту не подтверждён</span>,
+        FiscalState.Skipped => @<span class="text-muted">ОФД отключён</span>,
+        _ => @<span class="text-muted">нет данных</span>
+    };
+}

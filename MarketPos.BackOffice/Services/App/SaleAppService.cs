@@ -216,7 +216,9 @@ public sealed class SaleAppService : ISaleAppService
             Disabled = false,
             Notes = $"Web POS · {quote.PaymentToken}" +
                     (string.IsNullOrWhiteSpace(paymentReference) ? string.Empty : $" · RRN {paymentReference}") +
-                    $" · warehouse {warehouse.Code}"
+                    $" · warehouse {warehouse.Code}" +
+                    // In the sale's own transaction: a receipt cannot be saved and then forgotten.
+                    $" · {FiscalMark.Pending}"
         };
 
         uint ord = 1;

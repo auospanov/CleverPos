@@ -290,7 +290,9 @@ public sealed partial class ReturnAppService : IReturnAppService
             DocumentCreatorUser = SaleAppService.Code30(cashier.CodeInternal),
             DocumentStatusUser = SaleAppService.Code30(cashier.CodeInternal),
             // LogicPOS shows the reason from Notes on credit notes.
-            Notes = $"{quote.Reason} · возврат по {sale.DocumentNumber} · Web POS"
+            Notes = $"{quote.Reason} · возврат по {sale.DocumentNumber} · Web POS · " +
+                    // A card return is annulled if the terminal refuses the refund, so it must not go to the OFD before that.
+                    (PaymentTokens.IsCard(sale.PaymentMethod?.Token) ? FiscalMark.Held : FiscalMark.Pending)
         };
 
         uint ord = 1;

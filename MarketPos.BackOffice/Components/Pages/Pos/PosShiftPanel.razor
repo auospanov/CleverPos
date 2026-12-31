@@ -6,6 +6,7 @@
 @inject LocalAgentClient Agent
 @inject BusinessClock Clock
 @inject CashierSession Cashier
+@inject IFiscalReceiptService Fiscal
 
 <div class="pos-return">
     <header class="pos-top">
@@ -88,6 +89,15 @@
                     Закрыть смену с наличными <strong>@_countedCash.ToString("0.00")</strong>
                     (ожидается @_state.ExpectedCash.ToString("0.00")@(diff == 0 ? "" : diff > 0 ? $", излишек {diff:0.00}" : $", недостача {-diff:0.00}")).
                     Z-отчёт будет отправлен в ОФД, отменить закрытие нельзя.
+                    @if (_unsent > 0)
+                    {
+                        <div class="text-danger mt-2">
+                            Чеков этой кассы не в ОФД: <strong>@_unsent</strong>.
+                            @(Agent.IsOnline
+                                ? "Перед закрытием касса попробует отправить их ещё раз."
+                                : "Агент не подключён — подключите его до закрытия, иначе чеки попадут в следующую смену ОФД.")
+                        </div>
+                    }
                     <div class="mt-2 d-flex gap-2">
                         <button class="btn btn-danger" @onclick="CloseAsync" disabled="@_busy">Да, закрыть смену</button>
                         <button class="btn btn-outline-secondary" @onclick="() => _confirmClose = false" disabled="@_busy">Отмена</button>
@@ -368,6 +378,8 @@
         }
     }
 
+    private int _unsent;
+
     private void AskClose()
     {
         ClearMessages();
@@ -379,6 +391,7 @@
 
         // Fresh numbers: sales may have happened since the panel opened.
         _state = Shifts.GetState(Till.Oid);
+        _unsent = Fiscal.CountPending(Till.Oid);
         _confirmClose = _state.IsOpen;
     }
 
@@ -393,6 +406,12 @@
         ClearMessages();
         try
         {
+            // Receipts belong to the OFD shift they were made in: send the rest before its Z report.
+            if (Agent.IsOnline && Fiscal.CountPending(Till.Oid) > 0)
+            {
+                await Fiscal.SendPendingAsync(Till.Oid, force: true, CancellationToken.None);
+            }
+
             ShiftOpResult r = Shifts.CloseShift(Till.Oid, _countedCash, _note, Cashier.Actor(approver));
             _confirmClose = false;
             if (!r.Ok)
@@ -404,6 +423,11 @@
             _status = r.Message;
             _note = null;
             List<string> warnings = new();
+            _unsent = Fiscal.CountPending(Till.Oid);
+            if (_unsent > 0)
+            {
+                warnings.Add($"Чеков не в ОФД: {_unsent} — они уйдут в следующую смену ОФД (см. «Чеки»).");
+            }
 
             // The shift is closed in the database; now close the OFD shift and print. Failures are warnings.
             if (Agent.IsOnline)

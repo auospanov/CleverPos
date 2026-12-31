@@ -365,6 +365,10 @@ internal sealed class AgentOperations
                 {
                     Count = l.Quantity,
                     Price = l.Price,
+                    // Rounding of partial returns: keep the position sum equal to what is paid.
+                    Discount = Math.Max(0m, LineRounding(l)),
+                    Markup = Math.Max(0m, -LineRounding(l)),
+                    PositionType = 0,
                     Tax = l.VatPercent > 0 ? Math.Round(l.Total * l.VatPercent / (100m + l.VatPercent), 2) : 0m,
                     TaxType = l.VatPercent > 0 ? 100 : 0,
                     TaxPercent = l.VatPercent,
@@ -373,24 +377,49 @@ internal sealed class AgentOperations
                 }).ToArray(),
                 Payments = new[] { new { Sum = body.Total, PaymentType = paymentType } },
                 Change = 0m,
-                RoundType = 2
+                // 0 = positions and total to 2 decimals (2 would round every position to whole tenge).
+                RoundType = 0,
+                ReturnBasisDetails = isReturn && body.Basis is FiscalReturnBasis basis
+                    ? new
+                    {
+                        DateTime = basis.Date.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+                        Total = basis.Total,
+                        CheckNumber = basis.CheckNumber,
+                        RegistrationNumber = basis.RegistrationNumber,
+                        IsOffline = basis.Offline
+                    }
+                    : null
             };
 
-            string checkBody = await PostJsonAsync(wk.Client, wk.BaseUrl + "/api/Check", check, ct).ConfigureAwait(false);
+            string checkBody = await PostJsonAsync(wk.Client, wk.BaseUrl + "/api/v4/check", check, ct).ConfigureAwait(false);
+            // A repeated ExternalCheckNumber answers error 14 together with Data of the receipt registered earlier,
+            // so a resend after a lost answer lands here with the original number and is a success.
             string? checkNumber = ReadData(checkBody, "CheckNumber");
             if (string.IsNullOrWhiteSpace(checkNumber))
             {
-                return new FiscalResult(false, false, "Webkassa check failed: " + Trim(checkBody), null, null);
+                return new FiscalResult(false, false, "Webkassa: " + ErrorText(checkBody), null, null);
             }
 
-            return new FiscalResult(true, false, "webkassa ok", checkNumber, ReadData(checkBody, "TicketUrl"));
+            return new FiscalResult(
+                true,
+                false,
+                "webkassa ok",
+                checkNumber,
+                ReadData(checkBody, "TicketUrl"),
+                ReadData(checkBody, "Cashbox", "RegistrationNumber"),
+                DateTime.TryParseExact(ReadData(checkBody, "DateTime"), "dd.MM.yyyy HH:mm:ss",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out DateTime at) ? at : null,
+                string.Equals(ReadData(checkBody, "OfflineMode"), "true", StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Webkassa call failed");
-            return new FiscalResult(false, false, ex.Message, null, null);
+            return new FiscalResult(false, false, NetworkErrorText(ex), null, null);
         }
     }
+
+    private static decimal LineRounding(FiscalLine l) =>
+        Math.Round(l.Price * l.Quantity, 2, MidpointRounding.AwayFromZero) - l.Total;
 
     /// <summary>Cash deposit / withdrawal in the OFD shift (Webkassa MoneyOperation: 0 = внесение, 1 = изъятие).</summary>
     public Task<FiscalShiftResult> FiscalMoneyAsync(FiscalMoneyRequest body, CancellationToken ct)
@@ -400,7 +429,7 @@ internal sealed class AgentOperations
             return Task.FromResult(new FiscalShiftResult(false, false, "Amount must be positive.", null));
         }
 
-        return WebkassaShiftCallAsync("/api/MoneyOperation", token => new
+        return WebkassaShiftCallAsync("/api/v4/MoneyOperation", token => new
         {
             Token = token,
             CashboxUniqueNumber = _opts.Webkassa.CashboxUniqueNumber,
@@ -412,7 +441,7 @@ internal sealed class AgentOperations
 
     /// <summary>Closes the OFD shift (Webkassa ZReport).</summary>
     public Task<FiscalShiftResult> FiscalZReportAsync(CancellationToken ct) =>
-        WebkassaShiftCallAsync("/api/ZReport", token => new
+        WebkassaShiftCallAsync("/api/v4/ZReport", token => new
         {
             Token = token,
             CashboxUniqueNumber = _opts.Webkassa.CashboxUniqueNumber
@@ -436,7 +465,7 @@ internal sealed class AgentOperations
             string body = await PostJsonAsync(wk.Client, wk.BaseUrl + path, payload(wk.Token), ct).ConfigureAwait(false);
             if (!HasData(body))
             {
-                return new FiscalShiftResult(false, false, $"Webkassa {path} failed: " + Trim(body), null);
+                return new FiscalShiftResult(false, false, "Webkassa: " + ErrorText(body), null);
             }
 
             return new FiscalShiftResult(true, false, "webkassa ok", ReadData(body, "ShiftNumber"));
@@ -444,7 +473,7 @@ internal sealed class AgentOperations
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Webkassa {Path} failed", path);
-            return new FiscalShiftResult(false, false, ex.Message, null);
+            return new FiscalShiftResult(false, false, NetworkErrorText(ex), null);
         }
     }
 
@@ -453,23 +482,52 @@ internal sealed class AgentOperations
     private async Task<(WebkassaSession? Session, string? Error)> OpenWebkassaAsync(CancellationToken ct)
     {
         WebkassaOptions wk = _opts.Webkassa;
-        if (string.IsNullOrWhiteSpace(wk.ApiUrl) || string.IsNullOrWhiteSpace(wk.Login) ||
+        if (string.IsNullOrWhiteSpace(wk.ApiUrl) || string.IsNullOrWhiteSpace(wk.ApiKey) || string.IsNullOrWhiteSpace(wk.Login) ||
             string.IsNullOrWhiteSpace(wk.Password) || string.IsNullOrWhiteSpace(wk.CashboxUniqueNumber))
         {
-            return (null, "Webkassa credentials not configured.");
+            return (null, "Webkassa не настроена: нужны ApiUrl, ApiKey, Login, Password, CashboxUniqueNumber.");
         }
 
         HttpClient client = _httpFactory.CreateClient("webkassa");
         client.Timeout = TimeSpan.FromSeconds(30);
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        client.DefaultRequestHeaders.Add("x-api-key", wk.ApiKey.Trim());
         string baseUrl = wk.ApiUrl.TrimEnd('/');
 
-        string authBody = await PostJsonAsync(client, baseUrl + "/api/Authorize", new { Login = wk.Login, Password = wk.Password }, ct)
+        string authBody = await PostJsonAsync(client, baseUrl + "/api/v4/Authorize", new { Login = wk.Login, Password = wk.Password }, ct)
             .ConfigureAwait(false);
         string? token = ReadData(authBody, "Token");
         return string.IsNullOrWhiteSpace(token)
-            ? (null, "Webkassa auth failed: " + Trim(authBody))
+            ? (null, "Webkassa, вход: " + ErrorText(authBody))
             : (new WebkassaSession(client, baseUrl, token, wk.CashboxUniqueNumber), null);
+    }
+
+    private static string NetworkErrorText(Exception ex) =>
+        ex is HttpRequestException or OperationCanceledException or IOException ? "Webkassa не отвечает." : ex.Message;
+
+    /// <summary>"Errors": [{ Code, Text }] as "text (код n)"; the raw body when it is something else (e.g. 401).</summary>
+    private static string ErrorText(string json)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("Errors", out JsonElement errors) && errors.ValueKind == JsonValueKind.Array)
+            {
+                string text = string.Join("; ", errors.EnumerateArray()
+                    .Where(e => e.ValueKind == JsonValueKind.Object)
+                    .Select(e => $"{(e.TryGetProperty("Text", out JsonElement t) ? t.ToString() : "ошибка")} (код {(e.TryGetProperty("Code", out JsonElement c) ? c.ToString() : "?")})"));
+                if (text.Length > 0)
+                {
+                    return Trim(text);
+                }
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return string.IsNullOrWhiteSpace(json) ? "пустой ответ" : Trim(json);
     }
 
     private static bool HasData(string json)
@@ -531,17 +589,21 @@ internal sealed class AgentOperations
     }
 
     /// <summary>Webkassa wraps results as { "Data": { ... }, "Errors": [...] }.</summary>
-    private static string? ReadData(string json, string property)
+    private static string? ReadData(string json, params string[] path)
     {
         try
         {
             using JsonDocument doc = JsonDocument.Parse(json);
-            if (doc.RootElement.TryGetProperty("Data", out JsonElement data) &&
-                data.ValueKind == JsonValueKind.Object &&
-                data.TryGetProperty(property, out JsonElement value))
+            JsonElement value = doc.RootElement;
+            foreach (string name in path.Prepend("Data"))
             {
-                return value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString();
+                if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(name, out value))
+                {
+                    return null;
+                }
             }
+
+            return value.ValueKind == JsonValueKind.Null ? null : value.ToString();
         }
         catch (JsonException)
         {
@@ -576,7 +638,11 @@ internal sealed class LocalAgentOptions
 internal sealed class WebkassaOptions
 {
     public bool Enabled { get; set; }
-    public string ApiUrl { get; set; } = "https://devwkassa.webkassa.kz";
+    /// <summary>API v4 host: test https://devkkm.webkassa.kz, production — as given by Webkassa.</summary>
+    public string ApiUrl { get; set; } = "https://devkkm.webkassa.kz";
+
+    /// <summary>Integrator key, sent as the x-api-key header.</summary>
+    public string ApiKey { get; set; } = string.Empty;
     public string Login { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
     public string CashboxUniqueNumber { get; set; } = string.Empty;
