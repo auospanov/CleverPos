@@ -111,11 +111,7 @@ public sealed partial class ReturnAppService : IReturnAppService
                     $"«{line.Designation}»: можно вернуть не больше {line.RemainingQuantity:0.###} (продано {line.SoldQuantity:0.###}, уже возвращено {line.ReturnedQuantity:0.###}).");
             }
 
-            // Returning everything that is left → exactly the rest of the money (no rounding drift).
-            decimal total = qty == line.RemainingQuantity
-                ? line.SoldTotal - line.ReturnedTotal
-                : Math.Round(line.UnitPrice * qty, 2, MidpointRounding.AwayFromZero);
-            lines.Add(new ReturnQuoteLine(line.ArticleOid, line.Code, line.Designation, qty, line.UnitPrice, total));
+            lines.Add(new ReturnQuoteLine(line.ArticleOid, line.Code, line.Designation, qty, line.UnitPrice, line.TotalFor(qty)));
         }
 
         if (lines.Count == 0)
@@ -496,6 +492,18 @@ public sealed record ReturnableLine(
     decimal ReturnedTotal)
 {
     public decimal RemainingQuantity => Math.Max(0, SoldQuantity - ReturnedQuantity);
+
+    /// <summary>
+    /// Money for returning <paramref name="quantity"/> more. Counted from the paid sum, not from the rounded unit price:
+    /// after a discount that price may be a fraction of a tiyn off, which adds up over many pieces.
+    /// </summary>
+    public decimal TotalFor(decimal quantity)
+    {
+        decimal left = Math.Max(0m, SoldTotal - ReturnedTotal);
+        return quantity >= RemainingQuantity
+            ? left
+            : Math.Clamp(Math.Round(SoldTotal * (ReturnedQuantity + quantity) / SoldQuantity, 2, MidpointRounding.AwayFromZero) - ReturnedTotal, 0m, left);
+    }
 }
 
 public sealed record ReturnableSale(

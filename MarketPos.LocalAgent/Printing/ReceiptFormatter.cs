@@ -115,10 +115,21 @@ internal sealed class ReceiptFormatter
             }
 
             string unit = string.IsNullOrWhiteSpace(line.Unit) ? string.Empty : " " + line.Unit;
-            b.Line(Pair($"  {Qty(line.Quantity)}{unit} x {Money(line.Price)}", Money(line.Total)));
+            b.Line(Pair($"  {Qty(line.Quantity)}{unit} x {Money(line.Price)}", Money(line.Total + line.Discount)));
+            if (line.Discount > 0)
+            {
+                b.Line(Pair("  Скидка", "-" + Money(line.Discount)));
+            }
         }
 
         b.Line(new string('=', Width));
+        decimal discount = r.Lines.Sum(l => l.Discount);
+        if (discount > 0)
+        {
+            b.Line(Pair("Сумма без скидки", Money(r.Total + discount)));
+            b.Line(Pair("Скидка", "-" + Money(discount)));
+        }
+
         b.Bold(true);
         b.Line(Pair("ИТОГО", Money(r.Total)));
         b.Bold(false);

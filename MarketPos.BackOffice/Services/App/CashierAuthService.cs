@@ -18,11 +18,15 @@ public static class PosPermissions
     /// <summary>Remove or reduce a line already in the receipt (desktop: «Ticket List :: Remove Items»).</summary>
     public const string RemoveFromCart = "TICKETLIST_DELETE";
 
+    /// <summary>Discount above the cashier's limit (desktop: «Ticket List :: Update Price»).</summary>
+    public const string Discount = "TICKETLIST_CHANGE_PRICE";
+
     public static string Describe(string token) => token switch
     {
         Shift => "операции со сменой",
         Return => "возврат",
         RemoveFromCart => "удаление из чека",
+        Discount => "скидка выше предела кассира",
         _ => token
     };
 }

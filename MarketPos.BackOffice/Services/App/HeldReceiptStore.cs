@@ -3,10 +3,10 @@ using Microsoft.JSInterop;
 
 namespace MarketPos.BackOffice.Services.App;
 
-public sealed record HeldLine(Guid A, decimal Q);
+public sealed record HeldLine(Guid A, decimal Q, SaleDiscount? D = null);
 
-/// <summary>A receipt put aside (<paramref name="Title"/> = its first article, to recognize it). Only articles and quantities: names and prices are read again when it is resumed.</summary>
-public sealed record HeldReceipt(Guid Id, DateTime At, string Cashier, string Title, decimal Total, List<HeldLine> Lines);
+/// <summary>A receipt put aside (<paramref name="Title"/> = its first article, to recognize it). Only articles, quantities and discounts: names and prices are read again when it is resumed, and a discount above the limit is approved again.</summary>
+public sealed record HeldReceipt(Guid Id, DateTime At, string Cashier, string Title, decimal Total, List<HeldLine> Lines, SaleDiscount? D = null);
 
 /// <summary>
 /// Held receipts of this till, kept in its browser: they survive a page reload and a server restart, and nothing is

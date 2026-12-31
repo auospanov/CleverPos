@@ -209,9 +209,7 @@
             return 0m;
         }
 
-        return q == line.RemainingQuantity
-            ? line.SoldTotal - line.ReturnedTotal
-            : Math.Round(line.UnitPrice * q, 2, MidpointRounding.AwayFromZero);
+        return line.TotalFor(q);
     }
 
     /// <summary>

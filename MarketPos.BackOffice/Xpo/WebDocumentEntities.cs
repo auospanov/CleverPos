@@ -121,6 +121,24 @@ public class WebFinDocumentFinanceMaster : XPCustomObject
         set => SetPropertyValue(nameof(TotalFinal), ref _totalFinal, value);
     }
 
+    private decimal _totalDiscount;
+
+    /// <summary>Everything taken off: line and receipt discounts.</summary>
+    public decimal TotalDiscount
+    {
+        get => _totalDiscount;
+        set => SetPropertyValue(nameof(TotalDiscount), ref _totalDiscount, value);
+    }
+
+    private decimal _discount;
+
+    /// <summary>Receipt discount in percent, applied after the line discounts.</summary>
+    public decimal Discount
+    {
+        get => _discount;
+        set => SetPropertyValue(nameof(Discount), ref _discount, value);
+    }
+
     private decimal _totalDelivery;
 
     /// <summary>Sum received from the buyer.</summary>
@@ -362,6 +380,24 @@ public class WebFinDocumentFinanceDetail : XPCustomObject
     {
         get => _price;
         set => SetPropertyValue(nameof(Price), ref _price, value);
+    }
+
+    private decimal _discount;
+
+    /// <summary>The line's own discount in percent.</summary>
+    public decimal Discount
+    {
+        get => _discount;
+        set => SetPropertyValue(nameof(Discount), ref _discount, value);
+    }
+
+    private decimal _totalDiscount;
+
+    /// <summary>Taken off this line, with its share of the receipt discount.</summary>
+    public decimal TotalDiscount
+    {
+        get => _totalDiscount;
+        set => SetPropertyValue(nameof(TotalDiscount), ref _totalDiscount, value);
     }
 
     private decimal _vat;

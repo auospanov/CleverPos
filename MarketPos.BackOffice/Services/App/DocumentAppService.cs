@@ -69,6 +69,7 @@ public sealed class DocumentAppService : IDocumentAppService
                 l.Quantity,
                 l.Price,
                 l.Vat,
+                l.TotalDiscount,
                 l.TotalFinal))
             .ToList();
 
@@ -88,6 +89,7 @@ public sealed class DocumentAppService : IDocumentAppService
             d.EntityFiscalNumber ?? string.Empty,
             d.TotalNet,
             d.TotalTax,
+            d.TotalDiscount,
             d.TotalFinal,
             d.Payed,
             lines);

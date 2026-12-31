@@ -140,6 +140,10 @@
                 <tr><td>Продажи (@_report.SalesCount)</td><td class="text-end">@_report.SalesTotal.ToString("0.00")</td></tr>
                 <tr><td>Возвраты (@_report.ReturnsCount)</td><td class="text-end">@_report.ReturnsTotal.ToString("0.00")</td></tr>
                 <tr class="fw-bold"><td>Выручка</td><td class="text-end">@_report.Net.ToString("0.00")</td></tr>
+                @if (_report.Discounts > 0)
+                {
+                    <tr><td>Дано скидок</td><td class="text-end">@_report.Discounts.ToString("0.00")</td></tr>
+                }
                 @foreach (ShiftPaymentTotal p in _report.ByPayment)
                 {
                     <tr><td class="ps-4">@p.Name</td><td class="text-end">@p.Net.ToString("0.00")</td></tr>

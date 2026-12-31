@@ -44,6 +44,10 @@ public static class PosShiftReports
         rows.Add(Pair($"Продажи ({r.SalesCount})", Money(r.SalesTotal)));
         rows.Add(Pair($"Возвраты ({r.ReturnsCount})", Money(r.ReturnsTotal)));
         rows.Add(new ReportRow("pair", "Выручка", Money(r.Net), true));
+        if (r.Discounts > 0)
+        {
+            rows.Add(Pair("Дано скидок", Money(r.Discounts)));
+        }
 
         if (r.ByPayment.Count > 0)
         {

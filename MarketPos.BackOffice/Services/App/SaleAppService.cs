@@ -1,6 +1,8 @@
 using DevExpress.Xpo;
 using DevExpress.Xpo.DB.Exceptions;
+using MarketPos.BackOffice.Options;
 using MarketPos.BackOffice.Xpo;
+using Microsoft.Extensions.Options;
 
 namespace MarketPos.BackOffice.Services.App;
 
@@ -13,6 +15,9 @@ public interface ISaleAppService
 
     IReadOnlyList<WarehouseListItem> ListWarehouses();
     IReadOnlyList<PaymentMethodItem> ListPaymentMethods();
+
+    /// <summary>Percent off a line that needs no approval.</summary>
+    decimal DiscountLimitPercent { get; }
 
     /// <summary>Validates the cart and prices it from the database. Writes nothing.</summary>
     SaleQuote PrepareSale(SaleRequest request);
@@ -29,12 +34,15 @@ public sealed class SaleAppService : ISaleAppService
     private readonly BusinessClock _clock;
     private readonly ILogger<SaleAppService> _logger;
 
-    public SaleAppService(ScopedXpoSession xpo, BusinessClock clock, ILogger<SaleAppService> logger)
+    public SaleAppService(ScopedXpoSession xpo, BusinessClock clock, IOptions<BackOfficeOptions> options, ILogger<SaleAppService> logger)
     {
+        DiscountLimitPercent = Math.Clamp(options.Value.CashierDiscountLimitPercent, 0m, 100m);
         _xpo = xpo;
         _clock = clock;
         _logger = logger;
     }
+
+    public decimal DiscountLimitPercent { get; }
 
     public IReadOnlyList<PosArticleItem> SearchArticles(string? query, int take = 80)
     {
@@ -101,7 +109,7 @@ public sealed class SaleAppService : ISaleAppService
             return SaleQuote.Fail("Warehouse not found.");
         }
 
-        List<SaleQuoteLine> lines = new();
+        List<(WebFinArticle Article, PriceLine Line)> items = new();
         foreach (IGrouping<Guid, SaleLineRequest> group in request.Lines.GroupBy(l => l.ArticleOid))
         {
             decimal qty = group.Sum(l => l.Quantity);
@@ -128,19 +136,32 @@ public sealed class SaleAppService : ISaleAppService
                 return SaleQuote.Fail($"Invalid price for {article.Code}.");
             }
 
-            decimal lineTotal = Math.Round(price * qty, 2, MidpointRounding.AwayFromZero);
-            if (lineTotal == 0 && price > 0)
+            if (Math.Round(price * qty, 2, MidpointRounding.AwayFromZero) == 0 && price > 0)
             {
                 return SaleQuote.Fail($"«{article.Designation}»: количество {qty:0.###} слишком мало, сумма получается 0.");
             }
 
-            lines.Add(new SaleQuoteLine(article.Oid, article.Code, article.Designation, qty, price, lineTotal));
+            if (group.Count() > 1 && group.Any(l => l.Discount != null))
+            {
+                return SaleQuote.Fail($"«{article.Designation}»: товар со скидкой должен быть в чеке одной строкой.");
+            }
+
+            items.Add((article, new PriceLine(article.Designation, price, qty, group.First().Discount)));
         }
 
-        if (lines.Count == 0)
+        if (items.Count == 0)
         {
             return SaleQuote.Fail("No valid lines.");
         }
+
+        PricedReceipt priced = PosDiscounts.Price(items.Select(i => i.Line).ToList(), request.Discount);
+        if (priced.Problem != null)
+        {
+            return SaleQuote.Fail(priced.Problem);
+        }
+
+        List<SaleQuoteLine> lines = items.Zip(priced.Lines, (i, p) => new SaleQuoteLine(
+            i.Article.Oid, i.Article.Code, i.Article.Designation, i.Line.Quantity, i.Line.Price, p.Total, p.Discount, p.OwnPercent)).ToList();
 
         string token = string.IsNullOrWhiteSpace(request.PaymentToken) ? "MONEY" : request.PaymentToken.Trim().ToUpperInvariant();
         if (ResolvePaymentMethod(uow, token) == null)
@@ -156,7 +177,8 @@ public sealed class SaleAppService : ISaleAppService
             warehouse.Designation,
             token,
             lines,
-            lines.Sum(l => l.Total));
+            priced.Total,
+            ReceiptDiscountPercent: priced.ReceiptPercent);
     }
 
     public SaleResult CompleteSale(SaleQuote quote, string? paymentReference, Guid terminalOid, PosActor actor)
@@ -200,7 +222,9 @@ public sealed class SaleAppService : ISaleAppService
     {
         using UnitOfWork uow = new(_xpo.Session.DataLayer);
         DateTime now = _clock.Now;
-        WebSysUserDetail cashier = PosOperatorGate.RequireUser(uow, actor.CashierOid);
+        bool aboveLimit = quote.Lines.Any(l => PosDiscounts.Exceeds(l.Gross, l.Discount, DiscountLimitPercent));
+        WebSysUserDetail cashier = PosOperatorGate.Require(uow, actor, aboveLimit ? PosPermissions.Discount : null);
+        WebSysUserDetail? approver = aboveLimit && actor.ApproverOid is Guid approverOid ? uow.GetObjectByKey<WebSysUserDetail>(approverOid) : null;
         WebPosWorkSessionPeriod shift = ShiftLedger.RequireOpenShift(uow, terminalOid, now);
 
         WebFinWarehouse warehouse = uow.GetObjectByKey<WebFinWarehouse>(quote.WarehouseOid)
@@ -231,7 +255,9 @@ public sealed class SaleAppService : ISaleAppService
             EntityFiscalNumber = string.Empty,
             TotalNet = quote.Total,
             TotalTax = 0m,
-            TotalGross = quote.Total,
+            TotalGross = quote.Total + quote.Discount,
+            TotalDiscount = quote.Discount,
+            Discount = quote.ReceiptDiscountPercent,
             TotalFinal = quote.Total,
             TotalDelivery = quote.Received ?? quote.Total,
             TotalChange = quote.Change,
@@ -245,6 +271,8 @@ public sealed class SaleAppService : ISaleAppService
             Notes = $"Web POS · {quote.PaymentToken}" +
                     (string.IsNullOrWhiteSpace(paymentReference) ? string.Empty : $" · RRN {paymentReference}") +
                     $" · warehouse {warehouse.Code}" +
+                    (quote.Discount > 0 ? $" · скидка {quote.Discount:0.00}" : string.Empty) +
+                    (approver != null ? $" · скидку подтвердил #{approver.Code}" : string.Empty) +
                     // In the sale's own transaction: a receipt cannot be saved and then forgotten.
                     $" · {FiscalMark.Pending}"
         };
@@ -267,7 +295,9 @@ public sealed class SaleAppService : ISaleAppService
                 Price = line.Price,
                 Vat = 0m,
                 TotalNet = line.Total,
-                TotalGross = line.Total,
+                Discount = line.DiscountPercent,
+                TotalDiscount = line.Discount,
+                TotalGross = line.Gross,
                 TotalFinal = line.Total,
                 DocumentMaster = master,
                 Article = article,
@@ -349,6 +379,7 @@ public sealed class SaleLineRequest
 {
     public Guid ArticleOid { get; set; }
     public decimal Quantity { get; set; }
+    public SaleDiscount? Discount { get; set; }
 }
 
 public sealed class SaleRequest
@@ -356,9 +387,26 @@ public sealed class SaleRequest
     public Guid WarehouseOid { get; set; }
     public string PaymentToken { get; set; } = "MONEY";
     public List<SaleLineRequest> Lines { get; set; } = new();
+
+    /// <summary>Off the whole receipt, after the line discounts.</summary>
+    public SaleDiscount? Discount { get; set; }
 }
 
-public sealed record SaleQuoteLine(Guid ArticleOid, string Code, string Designation, decimal Quantity, decimal Price, decimal Total);
+/// <param name="Total">To pay, after every discount.</param>
+/// <param name="Discount">Taken off, with the line's share of the receipt discount.</param>
+/// <param name="DiscountPercent">The line's own discount only.</param>
+public sealed record SaleQuoteLine(
+    Guid ArticleOid,
+    string Code,
+    string Designation,
+    decimal Quantity,
+    decimal Price,
+    decimal Total,
+    decimal Discount = 0m,
+    decimal DiscountPercent = 0m)
+{
+    public decimal Gross => Total + Discount;
+}
 
 public sealed record SaleQuote(
     bool Ok,
@@ -369,8 +417,11 @@ public sealed record SaleQuote(
     string PaymentToken,
     IReadOnlyList<SaleQuoteLine> Lines,
     decimal Total,
-    decimal? Received = null)
+    decimal? Received = null,
+    decimal ReceiptDiscountPercent = 0m)
 {
+    public decimal Discount => Lines.Sum(l => l.Discount);
+
     public bool IsCard => PaymentTokens.IsCard(PaymentToken);
 
     public decimal Change => Received is decimal r ? r - Total : 0m;

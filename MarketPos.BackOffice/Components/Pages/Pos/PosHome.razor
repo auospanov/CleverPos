@@ -93,6 +93,7 @@ else if (_receiptsMode)
 }
 else
 {
+    PricedReceipt priced = Priced;
     <div class="pos-grid">
         <section class="pos-catalog">
             <header class="pos-top">
@@ -182,8 +183,26 @@ else
                     }
                 </div>
             }
+            @if (_disc != null)
+            {
+                <div class="pos-entry">
+                    <div><strong>Скидка: @(_disc.Line?.Designation ?? "весь чек")</strong></div>
+                    <div class="d-flex gap-2 mt-1">
+                        <input class="form-control" inputmode="decimal" autocomplete="off" placeholder="пусто — убрать" @ref="_discInput"
+                               @bind="_disc.Text" @bind:event="oninput" @onkeydown="OnDiscountKey" disabled="@_busy" />
+                        <button class="btn @(_disc.IsPercent ? "btn-secondary" : "btn-outline-secondary")" @onclick="() => SetDiscountKind(true)" disabled="@_busy">%</button>
+                        <button class="btn @(_disc.IsPercent ? "btn-outline-secondary" : "btn-secondary")" @onclick="() => SetDiscountKind(false)" disabled="@_busy">₸</button>
+                        <button class="btn btn-primary" @onclick="ConfirmDiscount" disabled="@_busy">OK</button>
+                        <button class="btn btn-outline-secondary" @onclick="CancelDiscount" disabled="@_busy">Отмена</button>
+                    </div>
+                    @if (_disc.Error != null)
+                    {
+                        <div class="text-danger small mt-1">@_disc.Error</div>
+                    }
+                </div>
+            }
             <ul class="cart-lines">
-                @foreach (CartLine line in _cart)
+                @foreach ((CartLine line, PricedLine money) in _cart.Zip(priced.Lines))
                 {
                     <li>
                         <div>
@@ -191,21 +210,39 @@ else
                             <div class="meta">
                                 @line.Price.ToString("0.00") ×
                                 <button class="pos-qty" title="Изменить количество" @onclick="() => EditQty(line)" disabled="@(_busy || _approval != null)">@line.Quantity.ToString("0.###") @line.Unit</button>
-                                = @line.LineTotal.ToString("0.00")
+                                = @money.Gross.ToString("0.00")
                             </div>
+                            @if (money.Discount > 0)
+                            {
+                                <div class="meta">скидка −@money.Discount.ToString("0.00") → <strong>@money.Total.ToString("0.00")</strong></div>
+                            }
                         </div>
                         <div class="cart-actions">
+                            <button class="btn btn-sm @(line.Discount != null ? "btn-warning" : "btn-outline-secondary")" title="Скидка на товар" @onclick="() => EditDiscount(line)" disabled="@(_busy || _approval != null)">@(line.Discount != null ? DiscountText(line.Discount) : "%")</button>
                             @if (!line.Measured)
                             {
-                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => SetQuantity(line, line.Quantity - 1)" disabled="@_busy">−</button>
-                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => SetQuantity(line, line.Quantity + 1)" disabled="@_busy">+</button>
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => SetQuantity(line, line.Quantity - 1)" disabled="@(_busy || _approval != null)">−</button>
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => SetQuantity(line, line.Quantity + 1)" disabled="@(_busy || _approval != null)">+</button>
                             }
-                            <button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveLine(line)" disabled="@_busy">×</button>
+                            <button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveLine(line)" disabled="@(_busy || _approval != null)">×</button>
                         </div>
                     </li>
                 }
             </ul>
-            <div class="pos-total">Итого: @CartTotal.ToString("0.00")</div>
+            @if (priced.Problem != null)
+            {
+                <div class="alert alert-danger">@priced.Problem</div>
+            }
+            @if (_cart.Count > 0)
+            {
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                    <span class="text-muted">@(priced.Discount > 0 ? $"Без скидки {priced.Gross:0.00}, скидка −{priced.Discount:0.00}" : "")</span>
+                    <button class="btn btn-sm @(_receiptDiscount != null ? "btn-warning" : "btn-outline-secondary")" @onclick="() => EditDiscount(null)" disabled="@(_busy || _approval != null)">
+                        Скидка на чек@(_receiptDiscount != null ? ": " + DiscountText(_receiptDiscount) : "")
+                    </button>
+                </div>
+            }
+            <div class="pos-total">Итого: @priced.Total.ToString("0.00")</div>
             @if (_cashMode && CanPay)
             {
                 <div class="pos-entry">
@@ -242,7 +279,7 @@ else
                 </div>
             }
             <div class="d-flex gap-2">
-                <button class="btn btn-outline-secondary flex-grow-1" @onclick="HoldAsync" disabled="@(_busy || _approval != null || _qty != null || _cart.Count == 0)">Отложить</button>
+                <button class="btn btn-outline-secondary flex-grow-1" @onclick="HoldAsync" disabled="@(_busy || _approval != null || _qty != null || _disc != null || _cart.Count == 0)">Отложить</button>
                 @if (_held.Count > 0)
                 {
                     <button class="btn btn-outline-primary flex-grow-1" @onclick="() => _showHeld = !_showHeld" disabled="@_busy">Отложенные: @_held.Count</button>
@@ -338,10 +375,11 @@ else
         _lockTimer?.Dispose();
     }
 
-    private enum FocusTarget { None, Search, Quantity, Cash }
+    private enum FocusTarget { None, Search, Quantity, Discount, Cash }
 
     private ElementReference _searchInput;
     private ElementReference _qtyInput;
+    private ElementReference _discInput;
     private ElementReference _cashInput;
     private FocusTarget _focus;
 
@@ -364,6 +402,7 @@ else
                 await (target switch
                 {
                     FocusTarget.Quantity => _qtyInput,
+                    FocusTarget.Discount => _discInput,
                     FocusTarget.Cash => _cashInput,
                     _ => _searchInput
                 }).FocusAsync();
@@ -583,6 +622,7 @@ else
 
         if (typed == null && a.Measured)
         {
+            _disc = null;
             _qty = new QtyEntry(a.Designation, a.Unit, a, null);
             _focus = FocusTarget.Quantity;
             return;
@@ -624,6 +664,7 @@ else
     {
         if (Cashier.Touch())
         {
+            _disc = null;
             _qty = new QtyEntry(line.Designation, line.Unit, null, line);
             _focus = FocusTarget.Quantity;
         }
@@ -672,6 +713,163 @@ else
         {
             SetQuantity(entry.Line!, q);
         }
+    }
+
+    /// <summary>Discount being typed: for one line, or for the whole receipt (Line = null).</summary>
+    private sealed class DiscountEntry(CartLine? line, SaleDiscount? current)
+    {
+        public CartLine? Line { get; } = line;
+        public string Text { get; set; } = current?.Value.ToString("0.##") ?? string.Empty;
+        public bool IsPercent { get; set; } = current?.IsPercent ?? true;
+        public string? Error { get; set; }
+    }
+
+    private DiscountEntry? _disc;
+    private SaleDiscount? _receiptDiscount;
+
+    /// <summary>Percent a supervisor agreed to, by article; belongs to this receipt only.</summary>
+    private readonly Dictionary<Guid, decimal> _approvedPercent = new();
+    private Guid? _discountApprover;
+
+    private static string DiscountText(SaleDiscount d) => d.Value.ToString("0.##") + (d.IsPercent ? " %" : " ₸");
+
+    private void EditDiscount(CartLine? line)
+    {
+        if (Cashier.Touch())
+        {
+            _qty = null;
+            _disc = new DiscountEntry(line, line == null ? _receiptDiscount : line.Discount);
+            _focus = FocusTarget.Discount;
+        }
+    }
+
+    private void SetDiscountKind(bool percent)
+    {
+        if (_disc != null)
+        {
+            _disc.IsPercent = percent;
+            _focus = FocusTarget.Discount;
+        }
+    }
+
+    private void CancelDiscount()
+    {
+        _disc = null;
+        _focus = FocusTarget.Search;
+    }
+
+    private void OnDiscountKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            ConfirmDiscount();
+        }
+        else if (e.Key == "Escape")
+        {
+            CancelDiscount();
+        }
+    }
+
+    private void ConfirmDiscount()
+    {
+        if (_disc == null || !Cashier.Touch())
+        {
+            return;
+        }
+
+        DiscountEntry entry = _disc;
+        SaleDiscount? wanted = null;
+        if (!string.IsNullOrWhiteSpace(entry.Text))
+        {
+            if (!PosNumbers.TryParse(entry.Text, 2, out decimal value))
+            {
+                entry.Error = "Введите число, не больше двух знаков после запятой.";
+                return;
+            }
+
+            wanted = value == 0 ? null : new SaleDiscount(value, entry.IsPercent);
+        }
+
+        // Try it on the receipt; it stays only if it fits and is allowed.
+        SaleDiscount? before = entry.Line == null ? _receiptDiscount : entry.Line.Discount;
+        Apply(wanted);
+        entry.Error = wanted != null ? Priced.Problem : null;
+        if (entry.Error != null)
+        {
+            Apply(before);
+            return;
+        }
+
+        CancelDiscount();
+        _lastChange = 0;
+        _status = null;
+        if (wanted != null && Cashier.Current?.Can(PosPermissions.Discount) != true && UnapprovedDiscounts().Count > 0)
+        {
+            Apply(before);
+            _approval = new PendingApproval(PosPermissions.Discount, approver =>
+            {
+                Apply(wanted);
+                RememberApproval(approver);
+                return Task.CompletedTask;
+            });
+        }
+
+        void Apply(SaleDiscount? d)
+        {
+            if (entry.Line == null)
+            {
+                _receiptDiscount = d;
+            }
+            else
+            {
+                entry.Line.Discount = d;
+            }
+        }
+    }
+
+    /// <summary>Lines above the cashier's limit that no supervisor has agreed to yet, with their percent.</summary>
+    private Dictionary<Guid, decimal> UnapprovedDiscounts()
+    {
+        Dictionary<Guid, decimal> result = new();
+        foreach ((CartLine line, PricedLine money) in _cart.Zip(Priced.Lines))
+        {
+            decimal allowed = Math.Max(SaleService.DiscountLimitPercent, _approvedPercent.GetValueOrDefault(line.ArticleOid));
+            if (PosDiscounts.Exceeds(money.Gross, money.Discount, allowed))
+            {
+                result[line.ArticleOid] = money.Discount / money.Gross * 100m;
+            }
+        }
+
+        return result;
+    }
+
+    private void RememberApproval(Guid? approver)
+    {
+        foreach ((Guid article, decimal percent) in UnapprovedDiscounts())
+        {
+            _approvedPercent[article] = percent;
+        }
+
+        _discountApprover = approver ?? _discountApprover;
+    }
+
+    /// <summary>
+    /// Asks a supervisor again when the receipt changed after the approval: a sum off fewer goods is a larger
+    /// discount, and a resumed receipt or a new line was never approved.
+    /// </summary>
+    private async Task WithDiscountsApproved(Func<Task> next)
+    {
+        if (Cashier.Current?.Can(PosPermissions.Discount) == true || UnapprovedDiscounts().Count == 0)
+        {
+            await next();
+            return;
+        }
+
+        _approval = new PendingApproval(PosPermissions.Discount, approver =>
+        {
+            RememberApproval(approver);
+            return next();
+        });
     }
 
     private void SetQuantity(CartLine line, decimal quantity)
@@ -745,7 +943,8 @@ else
                 Cashier.Current?.Name ?? string.Empty,
                 _cart[0].Designation,
                 CartTotal,
-                _cart.Select(l => new HeldLine(l.ArticleOid, l.Quantity)).ToList()));
+                _cart.Select(l => new HeldLine(l.ArticleOid, l.Quantity, l.Discount)).ToList(),
+                _receiptDiscount));
             if (problem != null)
             {
                 _error = problem;
@@ -796,7 +995,8 @@ else
 
             _lastChange = 0;
             _qty = null;
-            _cart.AddRange(known.Select(l => new CartLine(articles[l.A], l.Q)));
+            _cart.AddRange(known.Select(l => new CartLine(articles[l.A], l.Q) { Discount = l.D }));
+            _receiptDiscount = held.D;
             _showHeld = false;
             if (known.Count < held.Lines.Count)
             {
@@ -844,6 +1044,10 @@ else
     {
         _cart.Clear();
         _qty = null;
+        _disc = null;
+        _receiptDiscount = null;
+        _approvedPercent.Clear();
+        _discountApprover = null;
         _cashMode = false;
         _received = string.Empty;
     }
@@ -851,7 +1055,7 @@ else
     private bool _cashMode;
     private string _received = string.Empty;
 
-    private bool CanPay => !_busy && _approval == null && _qty == null && _cart.Count > 0 && ShiftReady;
+    private bool CanPay => !_busy && _approval == null && _qty == null && _disc == null && _cart.Count > 0 && ShiftReady && Priced.Problem == null;
 
     /// <summary>Null = nothing typed: paid exactly.</summary>
     private decimal? ReceivedAmount =>
@@ -862,15 +1066,13 @@ else
         : ReceivedAmount is decimal r ? SaleQuote.CheckReceived(CartTotal, r)
         : "Введите сумму числом.";
 
-    private void AskCash()
+    private Task AskCash() => !Cashier.Touch() ? Task.CompletedTask : WithDiscountsApproved(() =>
     {
-        if (Cashier.Touch())
-        {
-            _received = string.Empty;
-            _cashMode = true;
-            _focus = FocusTarget.Cash;
-        }
-    }
+        _received = string.Empty;
+        _cashMode = true;
+        _focus = FocusTarget.Cash;
+        return Task.CompletedTask;
+    });
 
     private void SetReceived(decimal sum) => _received = sum.ToString("0.##");
 
@@ -943,6 +1145,7 @@ else
         _lockedName = Cashier.Current?.Name;
         _approval = null;
         _qty = null;
+        _disc = null;
         _cashMode = false;
         _shiftMode = false;
         _returnMode = false;
@@ -970,10 +1173,13 @@ else
         }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 
-    private decimal CartTotal => _cart.Sum(l => l.LineTotal);
+    private PricedReceipt Priced =>
+        PosDiscounts.Price(_cart.Select(l => new PriceLine(l.Designation, l.Price, l.Quantity, l.Discount)).ToList(), _receiptDiscount);
 
-    private Task PayCashAsync() => ReceivedProblem == null ? PayAsync("MONEY", ReceivedAmount) : Task.CompletedTask;
-    private Task PayCardAsync() => PayAsync("CARD", null);
+    private decimal CartTotal => Priced.Total;
+
+    private Task PayCashAsync() => ReceivedProblem == null ? WithDiscountsApproved(() => PayAsync("MONEY", ReceivedAmount)) : Task.CompletedTask;
+    private Task PayCardAsync() => WithDiscountsApproved(() => PayAsync("CARD", null));
 
     /// <summary>
     /// Price on the server → charge card → save in one transaction → (if save fails) reverse the charge
@@ -1011,7 +1217,8 @@ else
             {
                 WarehouseOid = _warehouseOid,
                 PaymentToken = paymentToken,
-                Lines = _cart.Select(c => new SaleLineRequest { ArticleOid = c.ArticleOid, Quantity = c.Quantity }).ToList()
+                Lines = _cart.Select(c => new SaleLineRequest { ArticleOid = c.ArticleOid, Quantity = c.Quantity, Discount = c.Discount }).ToList(),
+                Discount = _receiptDiscount
             });
             if (!quote.Ok)
             {
@@ -1052,7 +1259,7 @@ else
             }
 
             // 3. Save document + stock in one transaction.
-            SaleResult result = SaleService.CompleteSale(quote, rrn, _till.Oid, Cashier.Actor());
+            SaleResult result = SaleService.CompleteSale(quote, rrn, _till.Oid, Cashier.Actor(_discountApprover));
             if (!result.Ok)
             {
                 _error = "Продажа не сохранена: " + result.Message;
@@ -1150,6 +1357,6 @@ else
         public bool Measured { get; }
         public decimal Price { get; set; }
         public decimal Quantity { get; set; }
-        public decimal LineTotal => Math.Round(Price * Quantity, 2, MidpointRounding.AwayFromZero);
+        public SaleDiscount? Discount { get; set; }
     }
 }

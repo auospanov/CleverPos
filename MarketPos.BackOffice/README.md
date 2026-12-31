@@ -89,13 +89,27 @@ Five wrong PINs lock that user for 5 minutes.
   and the Z report («Открыл» / «Закрыл»).
 - Rights come from the user's LogicPOS profile (`sys_userpermissionprofile`, `Granted`):
   `WORKSESSION_ALL` — shift open / cash in-out / close; `FINANCE_DOCUMENT_CANCEL_DOCUMENT` — returns;
-  `TICKETLIST_DELETE` — removing or decreasing receipt lines. Selling needs no special right.
+  `TICKETLIST_DELETE` — removing or decreasing receipt lines; `TICKETLIST_CHANGE_PRICE` — discounts above the
+  cashier's limit. Selling needs no special right.
   Without the right, a user who has it confirms that one operation with their PIN; the cashier is still recorded
   as the author. The server checks the rights again, not only the UI.
 - «Блок» locks the POS; it also locks itself after `BackOffice:CashierIdleLockMinutes` (default 15, 0 = never)
   without activity. Another cashier logging in starts with an empty receipt.
 - Dev tools «Demo: войти + товары» creates «Демо кассир» with PIN `1111` and all POS rights, only if the database
   has no user with a PIN.
+
+## Discounts (POS → «%» on a line, «Скидка на чек»)
+
+Percent or a sum in tenge, on a line and / or the whole receipt; the receipt discount is applied after the line ones.
+
+- Up to `BackOffice:CashierDiscountLimitPercent` (default 10) of a line, all discounts together, the cashier decides.
+  Above it the cashier needs `TICKETLIST_CHANGE_PRICE` or a supervisor PIN; the approver's code goes to `Notes`.
+  0 = every discount needs approval. The limit is one for all companies of the server.
+- The receipt discount is spread over the lines to the tiyn. Returns, the OFD (`Discount` of each position) and reports
+  therefore use what was really paid for each article. Nothing can become free: a line keeps at least 0.01.
+- Saved like on the desktop: `Price` and `TotalGross` before the discount, `TotalDiscount`, `Discount` (percent; the
+  line's own on the line, the receipt's on the document).
+- Printed under each line and before the total; the X / Z report shows «Дано скидок».
 
 ## OFD queue and receipt copies (POS → «Чеки»)
 

@@ -32,6 +32,7 @@ else
         <dt class="col-sm-3">Fiscal #</dt><dd class="col-sm-9">@_doc.EntityFiscalNumber</dd>
         <dt class="col-sm-3">Net</dt><dd class="col-sm-9">@_doc.TotalNet.ToString("0.##")</dd>
         <dt class="col-sm-3">Tax</dt><dd class="col-sm-9">@_doc.TotalTax.ToString("0.##")</dd>
+        <dt class="col-sm-3">Discount</dt><dd class="col-sm-9">@_doc.TotalDiscount.ToString("0.##")</dd>
         <dt class="col-sm-3">Total</dt><dd class="col-sm-9"><strong>@_doc.TotalFinal.ToString("0.##")</strong></dd>
         <dt class="col-sm-3">Paid</dt><dd class="col-sm-9">@(_doc.Payed ? "yes" : "no")</dd>
     </dl>
@@ -39,7 +40,7 @@ else
     <h3>Lines</h3>
     <table class="table table-sm table-striped">
         <thead>
-            <tr><th>#</th><th>Code</th><th>Designation</th><th>Qty</th><th>Price</th><th>VAT%</th><th>Total</th></tr>
+            <tr><th>#</th><th>Code</th><th>Designation</th><th>Qty</th><th>Price</th><th>VAT%</th><th>Discount</th><th>Total</th></tr>
         </thead>
         <tbody>
         @foreach (DocumentDetailLine line in _doc.Lines)
@@ -51,6 +52,7 @@ else
                 <td>@line.Quantity.ToString("0.###")</td>
                 <td>@line.Price.ToString("0.##")</td>
                 <td>@line.Vat.ToString("0.##")</td>
+                <td>@line.TotalDiscount.ToString("0.##")</td>
                 <td>@line.TotalFinal.ToString("0.##")</td>
             </tr>
         }

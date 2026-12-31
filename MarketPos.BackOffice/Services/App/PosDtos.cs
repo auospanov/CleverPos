@@ -59,6 +59,7 @@ public sealed record DocumentDetailLine(
     decimal Quantity,
     decimal Price,
     decimal Vat,
+    decimal TotalDiscount,
     decimal TotalFinal);
 
 public sealed record DocumentDetailDto(
@@ -71,6 +72,7 @@ public sealed record DocumentDetailDto(
     string EntityFiscalNumber,
     decimal TotalNet,
     decimal TotalTax,
+    decimal TotalDiscount,
     decimal TotalFinal,
     bool Payed,
     IReadOnlyList<DocumentDetailLine> Lines);

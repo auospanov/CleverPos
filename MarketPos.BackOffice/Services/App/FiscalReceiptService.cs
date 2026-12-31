@@ -210,7 +210,7 @@ public sealed partial class FiscalReceiptService : IFiscalReceiptService
             doc.Date,
             isReturn,
             isReturn ? doc.DocumentParent?.DocumentNumber : null,
-            details.Select(d => new ReceiptLine(d.Designation, d.Quantity, d.Price, d.TotalFinal, UnitLabel(d))).ToList(),
+            details.Select(d => new ReceiptLine(d.Designation, d.Quantity, d.Price, d.TotalFinal, UnitLabel(d), d.TotalDiscount)).ToList(),
             doc.TotalFinal,
             isReturn
                 ? isCard ? "Возврат на карту" : "Возврат наличными"

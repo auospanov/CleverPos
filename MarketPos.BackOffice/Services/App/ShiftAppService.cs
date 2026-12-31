@@ -258,7 +258,7 @@ public sealed class ShiftAppService : IShiftAppService
         decimal? counted = null;
         string? openedBy = null, closedBy = null;
         int salesCount = 0, returnsCount = 0;
-        decimal salesTotal = 0m, returnsTotal = 0m;
+        decimal salesTotal = 0m, returnsTotal = 0m, discounts = 0m;
         Dictionary<string, (string Name, decimal Sales, decimal Returns)> byPayment = new();
 
         foreach (WebPosWorkSessionMovement m in movements)
@@ -288,6 +288,7 @@ public sealed class ShiftAppService : IShiftAppService
                     {
                         salesCount++;
                         salesTotal += m.MovementAmount;
+                        discounts += m.DocumentFinanceMaster?.TotalDiscount ?? 0m;
                         s += m.MovementAmount;
                     }
                     else
@@ -326,7 +327,8 @@ public sealed class ShiftAppService : IShiftAppService
             closed ? counted : null,
             closed && counted is decimal c ? c - expected : null,
             openedBy,
-            closed ? closedBy : null);
+            closed ? closedBy : null,
+            discounts);
     }
 
     public IReadOnlyList<ShiftListItem> RecentShifts(Guid terminalOid, int take = 10)
@@ -475,6 +477,7 @@ public sealed record ShiftPaymentTotal(string Token, string Name, decimal Sales,
 /// <param name="CountedCash">Cash counted at close (Z report only).</param>
 /// <param name="Difference">Counted minus expected: positive = surplus, negative = shortage.</param>
 /// <param name="OpenedBy">Cashier who opened the shift; <paramref name="ClosedBy"/> who closed it.</param>
+/// <param name="Discounts">Given on the sales of the shift; the sales total is already without them.</param>
 public sealed record ShiftReport(
     Guid PeriodOid,
     string TerminalName,
@@ -494,7 +497,8 @@ public sealed record ShiftReport(
     decimal? CountedCash,
     decimal? Difference,
     string? OpenedBy,
-    string? ClosedBy)
+    string? ClosedBy,
+    decimal Discounts = 0m)
 {
     public decimal Net => SalesTotal - ReturnsTotal;
 }

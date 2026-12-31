@@ -76,7 +76,9 @@ public sealed record FiscalResult(
 public sealed record TerminalRefundRequest(decimal Amount, string Currency, string? OriginalRrn, string? Reference);
 
 /// <param name="Unit">Printed after the quantity of weighed goods (кг).</param>
-public sealed record ReceiptLine(string Name, decimal Quantity, decimal Price, decimal Total, string? Unit = null);
+/// <param name="Total">Paid for the line, after the discount.</param>
+/// <param name="Discount">Taken off price × quantity, with the line's share of a receipt discount.</param>
+public sealed record ReceiptLine(string Name, decimal Quantity, decimal Price, decimal Total, string? Unit = null, decimal Discount = 0);
 
 /// <summary>Receipt content; the agent lays it out for the printer (width, code page, QR).</summary>
 /// <param name="FiscalNote">Shown when the receipt was not registered with the OFD.</param>

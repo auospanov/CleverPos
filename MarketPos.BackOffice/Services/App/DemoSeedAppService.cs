@@ -133,7 +133,8 @@ public sealed class DemoSeedAppService : IDemoSeedAppService
     {
         (PosPermissions.Shift, new Guid("b55180d6-5992-4261-a6c9-cb8a43edd798"), "Work Sessions :: All Operations"),
         (PosPermissions.Return, new Guid("3146b0c6-94e4-4b70-9d88-24a7e656d69d"), "Financial Documents :: Cancel Document"),
-        (PosPermissions.RemoveFromCart, new Guid("b55180d6-5992-4261-a6c9-cb8a43e28798"), "Ticket List :: Remove Items")
+        (PosPermissions.RemoveFromCart, new Guid("b55180d6-5992-4261-a6c9-cb8a43e28798"), "Ticket List :: Remove Items"),
+        (PosPermissions.Discount, new Guid("b55180d6-5992-4261-2812-cb8a43e28728"), "Ticket List :: Update Price")
     };
 
     /// <summary>A cashier with all POS rights, only when the database has no user with a PIN yet.</summary>

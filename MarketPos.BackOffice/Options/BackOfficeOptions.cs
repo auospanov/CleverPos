@@ -21,6 +21,12 @@ public class BackOfficeOptions
     /// <summary>POS locks and asks the cashier PIN again after this many idle minutes (0 = never).</summary>
     public int CashierIdleLockMinutes { get; set; } = 15;
 
+    /// <summary>
+    /// Largest discount (percent of a line, all discounts together) a cashier gives on their own. More needs the LogicPOS
+    /// right TICKETLIST_CHANGE_PRICE or a supervisor PIN. 0 = any discount does.
+    /// </summary>
+    public decimal CashierDiscountLimitPercent { get; set; } = 10m;
+
     /// <summary>Folder for ASP.NET data-protection keys so login cookies survive restarts.</summary>
     public string? DataProtectionKeysPath { get; set; }
 
