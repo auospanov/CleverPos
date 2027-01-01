@@ -131,6 +131,18 @@ Every web sale and return carries its OFD status as the last `ОФД …` segmen
 - Not queued: cash in / out and the Z report itself; documents made before the queue have no status and are not sent.
 - After a restart the server resends a company's receipts once its POS has been opened (it has no connection before).
 
+## Tests
+
+```powershell
+dotnet test MarketPos.Tests
+```
+
+- Sales, returns, shifts, cashiers, discounts, mixed payment, held receipts and the OFD queue. Name the project: plain
+  `dotnet test` takes the whole desktop solution.
+- No MySQL, agent or Webkassa needed: every test gets its own SQLite copy in the temp folder and a fake agent, and removes it afterwards.
+- Not covered: the Razor pages, LocalAgent (printing, terminal, Webkassa protocol) and MySQL itself.
+- New test: derive from `PosTest` (`Support/PosTest.cs`): a shop with two articles, two cashiers and two tills.
+
 ## Deploy
 
 ```bash
